@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: campushire-ai-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: PYTHON_VERSION
+        value: "3.12.0"
+      - key: DISCOVERY_ENABLE_LIVE_WEB
+        value: "true"
+      - key: LLM_PROVIDER
+        value: local_deterministic
+      - key: EMBEDDING_PROVIDER
+        value: local_deterministic
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: CAMPUSHIRE_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: campushire-ai-db
+          property: connectionString
+
+databases:
+  - name: campushire-ai-db
+    plan: free

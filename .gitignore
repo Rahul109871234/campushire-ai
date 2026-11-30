@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/data/*.db
+backend/data/*.db-*
+backend/data/uploads/
+backend/data/linkedin_export/
+frontend/node_modules/
+frontend/.next/
+.env
+*.log
+.DS_Store
+Thumbs.db

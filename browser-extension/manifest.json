@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "CampusHire AI Auto-Tracker",
+  "version": "1.0.0",
+  "description": "Automatically logs job applications (LinkedIn, Workday, Greenhouse, Lever, Instahyre, Internshala, Unstop, Naukri) to your local CampusHire AI tracker with 5-day follow-up reminders.",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*",
+    "https://www.linkedin.com/*",
+    "https://*.myworkdayjobs.com/*",
+    "https://boards.greenhouse.io/*",
+    "https://job-boards.greenhouse.io/*",
+    "https://jobs.lever.co/*",
+    "https://jobs.ashbyhq.com/*",
+    "https://www.instahyre.com/*",
+    "https://internshala.com/*",
+    "https://unstop.com/*",
+    "https://www.naukri.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "CampusHire AI Auto-Tracker"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.linkedin.com/jobs/*",
+        "https://*.myworkdayjobs.com/*",
+        "https://boards.greenhouse.io/*",
+        "https://job-boards.greenhouse.io/*",
+        "https://jobs.lever.co/*",
+        "https://jobs.ashbyhq.com/*",
+        "https://www.instahyre.com/*",
+        "https://internshala.com/*",
+        "https://unstop.com/*",
+        "https://www.naukri.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>CampusHire AI Auto-Tracker</title>
+  <style>
+    body { font-family: system-ui, sans-serif; width: 320px; margin: 0; padding: 14px; background: #0f172a; color: #f8fafc; font-size: 12px; }
+    h1 { font-size: 14px; margin: 0 0 8px 0; color: #818cf8; }
+    label { display: block; margin: 8px 0 4px; color: #94a3b8; font-size: 11px; }
+    select, button { width: 100%; padding: 7px 10px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 12px; }
+    button { background: #4f46e5; border: none; font-weight: 600; cursor: pointer; margin-top: 8px; }
+    button:hover { background: #4338ca; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+    .list { margin-top: 12px; border-top: 1px solid #1e293b; padding-top: 8px; max-height: 180px; overflow-y: auto; }
+    .item { background: #1e293b; padding: 6px 8px; border-radius: 6px; margin-bottom: 6px; }
+    .muted { color: #94a3b8; font-size: 10px; }
+  </style>
+</head>
+<body>
+  <h1>CampusHire AI Auto-Tracker</h1>
+  <div class="muted">Passively detects submission confirmations across LinkedIn, Workday, Greenhouse, Lever, Instahyre, Internshala, Unstop &amp; Naukri.</div>
+
+  <label for="profileSelect">Active Student Profile</label>
+  <select id="profileSelect"><option value="">Auto (Latest Active Profile)</option></select>
+
+  <div class="row">
+    <span>Auto-Track Submissions</span>
+    <input type="checkbox" id="autoToggle" checked />
+  </div>
+
+  <button id="trackNowBtn">Track Current Tab Now</button>
+  <div id="statusMsg" class="muted" style="margin-top:6px;"></div>
+
+  <div class="list" id="recentList"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

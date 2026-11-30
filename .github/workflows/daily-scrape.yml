@@ -1,0 +1,35 @@
+name: CampusHire AI Daily Live Scrape
+
+on:
+  schedule:
+    # Runs daily at 00:30 UTC (06:00 AM IST)
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+
+jobs:
+  daily-discovery:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - name: Run Live Company & Job Discovery
+        env:
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GOOGLE_CX: ${{ secrets.GOOGLE_CX }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python -u scrape_live.py --max-new-startups 100 --export-csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: campushire-live-datasets
+          path: |
+            backend/data/startups_live.csv
+            backend/data/jobs_live.csv

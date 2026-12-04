@@ -37,6 +37,7 @@ import {
   API_BASE,
   ApplicationRecord,
   approveOutreachDraft,
+  clearEphemeralClientCache,
   CommunityPostRecord,
   computeMatches,
   createApplication,
@@ -44,15 +45,21 @@ import {
   discoverJobs,
   discoverStartups,
   downloadTailoredResumeFile,
+  encryptServerVault,
+  exportPrivacyVault,
   fetchCommunityAnalytics,
   fetchEmailSyncStatus,
   fetchHealth,
+  fetchPrivacyStatus,
   fetchReferralSummary,
   findReferralsByLink,
+  generateInterviewPrep,
   generateOutreachDraft,
+  getSessionCache,
   importLocalRahulLinkedInExport,
   importReferralsCsv,
   importUploadedLinkedInZip,
+  InterviewPrepResponse,
   JobMatchRecord,
   JobRecord,
   listAgentRuns,
@@ -65,6 +72,7 @@ import {
   listResumes,
   listStartups,
   OutreachDraftRecord,
+  PrivacySecurityStatus,
   ReferralLinkSearchResponse,
   ReferralMatchRecord,
   ReferralNetworkSummary,
@@ -73,6 +81,7 @@ import {
   runFullWorkflow,
   seedBandariDemo,
   seedDemoReferrals,
+  setSessionCache,
   StartupRecord,
   syncApplicationsEmail,
   tailorResumeForJob,
@@ -251,10 +260,25 @@ export default function CampusHireDashboard() {
   const [emailSender, setEmailSender] = useState("");
   const [emailSubject, setEmailSubject] = useState("");
   const [emailBody, setEmailBody] = useState("");
+  const [privacyStatus, setPrivacyStatus] = useState<PrivacySecurityStatus | null>(null);
+  const [interviewPrep, setInterviewPrep] = useState<InterviewPrepResponse | null>(null);
+  const [editingProjectIdx, setEditingProjectIdx] = useState<number | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
+
+  useEffect(() => {
+    const cachedFilters = getSessionCache<{ cityFilter: string; platformFilter: string }>("filters");
+    if (cachedFilters) {
+      setCityFilter(cachedFilters.cityFilter);
+      setPlatformFilter(cachedFilters.platformFilter);
+    }
+  }, []);
+
+  useEffect(() => {
+    setSessionCache("filters", { cityFilter, platformFilter });
+  }, [cityFilter, platformFilter]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -283,7 +307,7 @@ export default function CampusHireDashboard() {
       }
       const studentId = effectiveResume?.student_id;
 
-      const [h, j, m, st, rf, rsum, dr, ap, cp, ca, ar, es] = await Promise.all([
+      const [h, j, m, st, rf, rsum, dr, ap, cp, ca, ar, es, priv] = await Promise.all([
         fetchHealth(),
         listJobs({
           city: cityFilter,
@@ -308,6 +332,7 @@ export default function CampusHireDashboard() {
         fetchCommunityAnalytics(),
         listAgentRuns(),
         fetchEmailSyncStatus().catch(() => ({ imap_configured: false, imap_host: "imap.gmail.com", read_only: true })),
+        fetchPrivacyStatus().catch(() => null),
       ]);
       setHealth(h);
       setJobs(j);
@@ -321,6 +346,7 @@ export default function CampusHireDashboard() {
       setCommunityAnalytics(ca);
       setRuns(ar);
       setImapConfigured(es.imap_configured);
+      setPrivacyStatus(priv);
     } catch (e) {
       setBanner({
         type: "err",
@@ -596,6 +622,14 @@ export default function CampusHireDashboard() {
             >
               <Play className="h-3.5 w-3.5" />
               Run 12-Step Pipeline
+            </button>
+            <button
+              onClick={() => setActiveNav("admin")}
+              title="Server AES/HMAC Encryption at Rest • Zero AI Model Training • Ephemeral Client Cache"
+              className="hidden items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-400 sm:inline-flex"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Encrypted · No AI Training
             </button>
             <div className="relative">
               <button
@@ -1019,7 +1053,7 @@ export default function CampusHireDashboard() {
                       <div>
                         <div className="border-b border-slate-800 text-[11px] font-bold tracking-wider uppercase dark:border-slate-300">Experience &amp; Projects (XYZ / KPI Impact)</div>
                         <div className="mt-2 space-y-2.5">
-                          {tailorResult.tailored_resume.tailored_projects.map((rp) => (
+                          {tailorResult.tailored_resume.tailored_projects.map((rp, pIdx) => (
                             <div key={rp.title} className="text-xs">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
@@ -1037,13 +1071,51 @@ export default function CampusHireDashboard() {
                                       KPIs: {rp.extracted_kpis.slice(0, 3).join(", ")}
                                     </span>
                                   )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingProjectIdx(editingProjectIdx === pIdx ? null : pIdx)}
+                                    className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                                  >
+                                    {editingProjectIdx === pIdx ? "Done" : "Edit KPIs"}
+                                  </button>
                                 </div>
                               </div>
-                              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11.5px] leading-snug">
-                                {rp.bullets.map((b, bi) => (
-                                  <li key={bi}>{b}</li>
-                                ))}
-                              </ul>
+                              {editingProjectIdx === pIdx ? (
+                                <div className="mt-1.5 space-y-1.5">
+                                  {rp.bullets.map((b, bi) => (
+                                    <textarea
+                                      key={bi}
+                                      rows={2}
+                                      value={b}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setTailorResult((prev) => {
+                                          if (!prev) return prev;
+                                          const nextProjs = prev.tailored_resume.tailored_projects.map((item, idx2) =>
+                                            idx2 === pIdx
+                                              ? {
+                                                  ...item,
+                                                  bullets: item.bullets.map((orig, bIdx2) => (bIdx2 === bi ? val : orig)),
+                                                }
+                                              : item
+                                          );
+                                          return {
+                                            ...prev,
+                                            tailored_resume: { ...prev.tailored_resume, tailored_projects: nextProjs },
+                                          };
+                                        });
+                                      }}
+                                      className="w-full rounded border border-indigo-400 bg-slate-50 px-2 py-1 text-[11px] dark:bg-slate-900"
+                                    />
+                                  ))}
+                                </div>
+                              ) : (
+                                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11.5px] leading-snug">
+                                  {rp.bullets.map((b, bi) => (
+                                    <li key={bi}>{b}</li>
+                                  ))}
+                                </ul>
+                              )}
                               {rp.kpi_prompt && (
                                 <div className="mt-1 text-[10.5px] text-amber-500">⚠ {rp.kpi_prompt}</div>
                               )}
@@ -1144,6 +1216,64 @@ export default function CampusHireDashboard() {
                 Discover & Match
               </button>
             </div>
+
+            {interviewPrep && (
+              <div className="rounded-xl border border-sky-500/30 bg-white p-4 text-xs shadow-sm dark:bg-slate-900">
+                <div className="mb-2 flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
+                  <div>
+                    <div className="text-sm font-bold text-sky-500">
+                      Interview &amp; Project-Defense Prep — {interviewPrep.company_name} ({interviewPrep.role_title})
+                    </div>
+                    <div className="text-[11px] text-slate-400">{interviewPrep.zero_training_notice}</div>
+                  </div>
+                  <button onClick={() => setInterviewPrep(null)} className="rounded p-1 text-slate-400 hover:bg-slate-800">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div>
+                    <div className="mb-1.5 font-semibold">Verified Project-Defense Questions</div>
+                    <div className="space-y-2">
+                      {interviewPrep.project_defense_questions.map((pq, i) => (
+                        <div key={i} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
+                          <div className="font-semibold text-indigo-500">{pq.project}</div>
+                          <div className="mt-0.5">{pq.question}</div>
+                          <div className="mt-1 text-[10.5px] text-slate-400">{pq.why_asked}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-3">
+                    <div>
+                      <div className="mb-1 font-semibold">Expected Interview Rounds</div>
+                      <ul className="list-disc space-y-1 pl-4 text-slate-600 dark:text-slate-300">
+                        {interviewPrep.round_breakdown.map((rb, i) => (
+                          <li key={i}>{rb}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div>
+                      <div className="mb-1 font-semibold text-emerald-500">Matched Skills ({interviewPrep.matched_skills.length})</div>
+                      <div className="flex flex-wrap gap-1">
+                        {interviewPrep.matched_skills.map((s) => (
+                          <span key={s} className="rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-500">{s}</span>
+                        ))}
+                      </div>
+                    </div>
+                    {interviewPrep.missing_skill_gaps.length > 0 && (
+                      <div>
+                        <div className="mb-1 font-semibold text-amber-500">Study Gaps Before Interview</div>
+                        <div className="flex flex-wrap gap-1">
+                          {interviewPrep.missing_skill_gaps.map((s) => (
+                            <span key={s} className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-500">{s}</span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="grid gap-4 md:grid-cols-2">
               {filteredJobs.map((job) => {
@@ -1322,6 +1452,18 @@ export default function CampusHireDashboard() {
                           className="inline-flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/10 px-2 py-1 font-medium text-indigo-500 hover:bg-indigo-500/20"
                         >
                           <FileText className="h-3 w-3" /> Tailor + Outreach
+                        </button>
+                        <button
+                          onClick={() =>
+                            runAction(`Generating Interview Prep for ${job.company_name}...`, async () => {
+                              const prep = await generateInterviewPrep({ resume_id: activeResume?.id, job_id: job.id });
+                              setInterviewPrep(prep);
+                              setBanner({ type: "ok", text: `Interview & Project-Defense Prep ready for ${job.company_name}.` });
+                            })
+                          }
+                          className="rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 font-medium text-sky-500 hover:bg-sky-500/20"
+                        >
+                          Prep
                         </button>
                         <button
                           onClick={() => runAction("Re-verifying URL...", async () => { await verifyJobLive(job.id); })}
@@ -2362,8 +2504,92 @@ export default function CampusHireDashboard() {
           </div>
         )}
 
-        {/* 9. ADMIN & AUDIT LOGS */}
+        {/* 9. ADMIN, PRIVACY VAULT & AUDIT LOGS */}
         {activeNav === "admin" && (
+          <div className="space-y-6">
+            <div className="rounded-xl border border-emerald-500/30 bg-white p-5 dark:bg-slate-900">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-sm font-semibold">
+                    <ShieldCheck className="h-4 w-4 text-emerald-500" />
+                    Zero-Training Privacy Vault &amp; Ephemeral Client Cache
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Client state lives strictly in ephemeral sessionStorage (30-min TTL). User vault records are AES/HMAC encrypted at rest on the server for your private workspace only—never used to train AI models.
+                  </p>
+                </div>
+                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500">
+                  {privacyStatus?.encryption_at_rest.all_resumes_encrypted ? "100% Encrypted at Rest" : "AES/Fernet Vault Active"}
+                </span>
+              </div>
+              {privacyStatus && (
+                <div className="mb-4 grid gap-3 text-xs md:grid-cols-3">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                    <div className="font-semibold text-slate-400">Server Encryption</div>
+                    <div className="mt-1 font-bold text-emerald-500">{privacyStatus.encryption_at_rest.algorithm}</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {privacyStatus.encryption_at_rest.resumes_encrypted}/{privacyStatus.encryption_at_rest.resumes_total} resumes encrypted
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                    <div className="font-semibold text-slate-400">AI Model Policy</div>
+                    <div className="mt-1 font-bold text-indigo-500">
+                      {privacyStatus.ai_training_policy.no_ai_training ? "Zero AI Model Training" : "Standard"}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">Inference-only · Cross-user isolated</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                    <div className="font-semibold text-slate-400">Client Browser Storage</div>
+                    <div className="mt-1 font-bold text-sky-500">Temporary Session Cache Only</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">Auto-clears on tab close or 30m TTL</div>
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2 text-xs">
+                <button
+                  onClick={() =>
+                    runAction("Encrypting all user vault records at rest...", async () => {
+                      const res = await encryptServerVault();
+                      setBanner({
+                        type: "ok",
+                        text: `Encrypted vault updated (${res.records_processed.resumes} resumes, ${res.records_processed.applications} apps, ${res.records_processed.outreach_drafts} drafts).`,
+                      });
+                    })
+                  }
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+                >
+                  Encrypt All Vault Records
+                </button>
+                <button
+                  onClick={() => {
+                    const count = clearEphemeralClientCache();
+                    setBanner({ type: "ok", text: `Cleared ${count} temporary client session cache item(s).` });
+                  }}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                >
+                  Clear Ephemeral Client Cache
+                </button>
+                <button
+                  onClick={() =>
+                    runAction("Preparing your private vault export...", async () => {
+                      const data = await exportPrivacyVault(activeResume?.student_id);
+                      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = "campushire_private_vault.json";
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      setBanner({ type: "ok", text: "Downloaded your private user-owned vault JSON." });
+                    })
+                  }
+                  className="rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 font-semibold text-indigo-500 hover:bg-indigo-500/20"
+                >
+                  Export My Private Vault (JSON)
+                </button>
+              </div>
+            </div>
+
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -2407,6 +2633,7 @@ export default function CampusHireDashboard() {
                 ))}
               </div>
             </div>
+          </div>
           </div>
         )}
       </main>

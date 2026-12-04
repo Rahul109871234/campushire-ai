@@ -564,3 +564,37 @@ def test_empty_database_url_falls_back_to_sqlite(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "")
     s = Settings()
     assert s.database_url.startswith("sqlite:///")
+
+
+def test_privacy_vault_encryption_zero_training_and_interview_prep(client):
+    # Seed Bandari Shaurya resume -> encrypted at rest via Fernet
+    seed = client.post("/api/v1/resumes/seed-demo")
+    assert seed.status_code in (200, 201)
+    rid = seed.json()["id"]
+
+    status_resp = client.get("/api/v1/privacy/status")
+    assert status_resp.status_code == 200
+    sdata = status_resp.json()
+    assert sdata["encryption_at_rest"]["enabled"] is True
+    assert sdata["ai_training_policy"]["no_ai_training"] is True
+    assert sdata["encryption_at_rest"]["resumes_encrypted"] >= 1
+    assert sdata["encryption_at_rest"]["all_resumes_encrypted"] is True
+
+    exp_resp = client.get("/api/v1/privacy/export-vault")
+    assert exp_resp.status_code == 200
+    assert len(exp_resp.json()["resumes"]) >= 1
+
+    prep_resp = client.post(
+        "/api/v1/interview/prep",
+        json={
+            "resume_id": rid,
+            "company_name": "Sarvam AI",
+            "job_title": "Founding AI Engineer Intern",
+            "job_description": "Build FastAPI LLM agents and Docker pipelines at Seed stage.",
+        },
+    )
+    assert prep_resp.status_code == 200
+    pdata = prep_resp.json()
+    assert len(pdata["project_defense_questions"]) >= 1
+    assert len(pdata["round_breakdown"]) >= 1
+    assert "never retained for model training" in pdata["zero_training_notice"].lower()

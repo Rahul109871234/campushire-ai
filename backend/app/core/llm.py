@@ -155,6 +155,8 @@ class SarvamChatProvider:
                 headers={
                     "api-subscription-key": self.api_key,
                     "Content-Type": "application/json",
+                    "X-Data-Retention": "none",
+                    "X-No-Training": "true",
                 },
                 json=payload,
                 timeout=35,
@@ -182,7 +184,11 @@ class OpenAIChatProvider:
         try:
             resp = requests.post(
                 "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                    "X-No-Training": "true",
+                },
                 json={
                     "model": self.model,
                     "messages": [
@@ -191,6 +197,7 @@ class OpenAIChatProvider:
                     ],
                     "temperature": temperature,
                     "max_tokens": max_tokens,
+                    "store": False,
                 },
                 timeout=15,
             )

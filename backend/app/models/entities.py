@@ -9,6 +9,7 @@ from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, Stri
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+from app.core.security import EncryptedJSON, EncryptedText
 
 
 def _uuid() -> str:
@@ -44,8 +45,8 @@ class Resume(Base):
     student_id: Mapped[str] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), nullable=False)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     file_type: Mapped[str] = mapped_column(String(20), nullable=False)
-    raw_text: Mapped[str] = mapped_column(Text, nullable=False)
-    structured_profile: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)
+    raw_text: Mapped[str] = mapped_column(EncryptedText(), nullable=False)
+    structured_profile: Mapped[Dict[str, Any]] = mapped_column(EncryptedJSON(), nullable=False)
     embedding_vector: Mapped[List[float]] = mapped_column(JSON, default=list)
     embedding_provider: Mapped[str] = mapped_column(String(80), default="local_deterministic_ngram_hash")
     parser_warnings: Mapped[List[str]] = mapped_column(JSON, default=list)
@@ -160,7 +161,7 @@ class LinkedInConnection(Base):
     company: Mapped[str] = mapped_column(String(200), default="")
     position: Mapped[str] = mapped_column(String(255), default="")
     profile_url: Mapped[str] = mapped_column(String(500), default="")
-    email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    email: Mapped[Optional[str]] = mapped_column(EncryptedText(), nullable=True)
     category: Mapped[str] = mapped_column(String(80), default="Startup ecosystem contact")
     relationship_context: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -197,7 +198,7 @@ class OutreachDraft(Base):
     recipient_role: Mapped[str] = mapped_column(String(200), default="")
     recipient_company: Mapped[str] = mapped_column(String(200), default="")
     subject: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
-    body: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(EncryptedText(), nullable=False)
     approval_status: Mapped[str] = mapped_column(String(32), default="pending_review")
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -222,7 +223,7 @@ class Application(Base):
     follow_up_date: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     next_action: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     history: Mapped[List[Dict[str, Any]]] = mapped_column(JSON, default=list)
-    notes: Mapped[str] = mapped_column(Text, default="")
+    notes: Mapped[str] = mapped_column(EncryptedText(), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 

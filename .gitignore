@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 backend/data/*.db
 backend/data/*.db-*
+backend/data/.vault.key
 backend/data/uploads/
 backend/data/linkedin_export/
 frontend/node_modules/

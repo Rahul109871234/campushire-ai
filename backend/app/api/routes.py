@@ -8,8 +8,9 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.agents.application_tracker import (
     ApplicationTrackingAgent,
@@ -1570,4 +1571,217 @@ def run_agent_api_pipeline(
             "llms_txt_url": "/llms.txt",
             "export_url": "/api/v1/resumes/tailor/export",
         },
+    }
+
+
+@router.get("/privacy/status")
+def get_privacy_security_status(db: Session = Depends(get_db)):
+    """Report server encryption-at-rest posture, zero-AI-training policy, and ephemeral client cache spec."""
+    from app.core.security import ZERO_AI_TRAINING_POLICY
+
+    resumes_total = db.query(Resume).count()
+    raw_rows = db.execute(text("SELECT raw_text FROM resumes")).fetchall()
+    resumes_encrypted = sum(1 for row in raw_rows if isinstance(row[0], str) and row[0].startswith("enc:v1:"))
+    drafts_total = db.query(OutreachDraft).count()
+    apps_total = db.query(Application).count()
+
+    return {
+        "encryption_at_rest": {
+            "enabled": True,
+            "algorithm": "AES-128-CBC + HMAC-SHA256 (Fernet v1)",
+            "encrypted_fields": [
+                "resumes.raw_text",
+                "resumes.structured_profile",
+                "outreach_drafts.body",
+                "applications.notes",
+                "linkedin_connections.email",
+            ],
+            "resumes_encrypted": resumes_encrypted,
+            "resumes_total": resumes_total,
+            "all_resumes_encrypted": resumes_encrypted == resumes_total,
+        },
+        "storage_architecture": {
+            "client_browser": "Ephemeral sessionStorage only with 30-min TTL (auto-clears on tab close or manual purge)",
+            "server_cloud_db": "Encrypted SQLAlchemy storage (PostgreSQL in production / local encrypted SQLite in dev)",
+            "user_data_ownership": "Private per student_id; never sold, shared across tenants, or used for model training",
+        },
+        "ai_training_policy": ZERO_AI_TRAINING_POLICY,
+        "vault_counts": {
+            "resumes": resumes_total,
+            "outreach_drafts": drafts_total,
+            "applications": apps_total,
+        },
+    }
+
+
+@router.post("/privacy/encrypt-vault")
+def encrypt_legacy_vault_records(db: Session = Depends(get_db), _: None = Depends(_verify_optional_api_key)):
+    """Re-bind all user records so any legacy unencrypted rows are encrypted at rest immediately."""
+    re_encrypted = {"resumes": 0, "outreach_drafts": 0, "applications": 0, "linkedin_connections": 0}
+    for r in db.query(Resume).all():
+        r.raw_text = str(r.raw_text or "")
+        r.structured_profile = dict(r.structured_profile or {})
+        flag_modified(r, "raw_text")
+        flag_modified(r, "structured_profile")
+        re_encrypted["resumes"] += 1
+    for d in db.query(OutreachDraft).all():
+        d.body = str(d.body or "")
+        flag_modified(d, "body")
+        re_encrypted["outreach_drafts"] += 1
+    for a in db.query(Application).all():
+        a.notes = str(a.notes or "")
+        flag_modified(a, "notes")
+        re_encrypted["applications"] += 1
+    for c in db.query(LinkedInConnection).all():
+        if c.email:
+            c.email = str(c.email)
+            flag_modified(c, "email")
+            re_encrypted["linkedin_connections"] += 1
+    db.commit()
+    return {"status": "encrypted", "algorithm": "Fernet AES-128-CBC + HMAC-SHA256", "records_processed": re_encrypted}
+
+
+@router.get("/privacy/export-vault")
+def export_user_privacy_vault(
+    student_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    _: None = Depends(_verify_optional_api_key),
+):
+    """Export user's own private records (decrypted in-flight over TLS) for portability."""
+    resumes_q = db.query(Resume)
+    apps_q = db.query(Application)
+    drafts_q = db.query(OutreachDraft)
+    if student_id:
+        resumes_q = resumes_q.filter(Resume.student_id == student_id)
+        apps_q = apps_q.filter(Application.student_id == student_id)
+        drafts_q = drafts_q.filter(OutreachDraft.student_id == student_id)
+    return {
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "student_id": student_id or "all_local_vault",
+        "resumes": [
+            {"id": r.id, "filename": r.filename, "structured_profile": r.structured_profile}
+            for r in resumes_q.all()
+        ],
+        "applications": [
+            {
+                "id": a.id,
+                "company_name": a.company_name,
+                "role_title": a.role_title,
+                "process_stage": a.process_stage,
+                "applied_date": a.applied_date,
+                "follow_up_date": a.follow_up_date,
+                "notes": a.notes,
+            }
+            for a in apps_q.all()
+        ],
+        "outreach_drafts": [
+            {
+                "id": d.id,
+                "recipient_company": d.recipient_company,
+                "subject": d.subject,
+                "body": d.body,
+                "approval_status": d.approval_status,
+            }
+            for d in drafts_q.all()
+        ],
+    }
+
+
+@router.delete("/privacy/purge")
+def purge_user_privacy_vault(
+    student_id: str = Query(..., description="Student ID whose private vault records should be permanently deleted."),
+    db: Session = Depends(get_db),
+    _: None = Depends(_verify_optional_api_key),
+):
+    """Permanently delete a specific user's resumes, drafts, referrals, and tracked applications."""
+    r_del = db.query(Resume).filter(Resume.student_id == student_id).delete()
+    a_del = db.query(Application).filter(Application.student_id == student_id).delete()
+    d_del = db.query(OutreachDraft).filter(OutreachDraft.student_id == student_id).delete()
+    c_del = db.query(LinkedInConnection).filter(LinkedInConnection.student_id == student_id).delete()
+    db.commit()
+    return {
+        "status": "purged",
+        "student_id": student_id,
+        "deleted": {"resumes": r_del, "applications": a_del, "outreach_drafts": d_del, "connections": c_del},
+    }
+
+
+class InterviewPrepRequest(BaseModel):
+    resume_id: Optional[str] = None
+    job_id: Optional[str] = None
+    company_name: Optional[str] = None
+    job_title: Optional[str] = None
+    job_description: Optional[str] = None
+
+
+@router.post("/interview/prep")
+def generate_interview_prep(
+    req: InterviewPrepRequest,
+    db: Session = Depends(get_db),
+    _: None = Depends(_verify_optional_api_key),
+):
+    """Generate project-defense questions & missing-skill prep strictly from real resume + JD context."""
+    from app.agents.resume_tailor import _extract_jd_keywords
+
+    resume = (
+        db.query(Resume).filter(Resume.id == req.resume_id).first()
+        if req.resume_id
+        else db.query(Resume).order_by(Resume.created_at.desc()).first()
+    )
+    if not resume:
+        raise HTTPException(status_code=404, detail="No resume found for interview prep.")
+
+    job = db.query(Job).filter(Job.id == req.job_id).first() if req.job_id else None
+    comp = (job.company_name if job else req.company_name) or "Target Company"
+    role = (job.title if job else req.job_title) or "Software Engineer"
+    jd = (job.description_text if job else req.job_description) or role
+    req_skills = (job.required_skills if job else []) or []
+
+    prof = resume.structured_profile or {}
+    cand_skills = (
+        (prof.get("programming_languages") or [])
+        + (prof.get("frameworks_and_tools") or [])
+        + (prof.get("domains_and_concepts") or [])
+    )
+    cand_low = {s.lower() for s in cand_skills}
+    jd_kw = _extract_jd_keywords(role, jd, req_skills)
+    matched = [k for k in jd_kw if k.lower() in cand_low or k.lower() in (resume.raw_text or "").lower()]
+    missing = [k for k in jd_kw if k not in matched]
+
+    projects = prof.get("projects") or []
+    project_questions: List[Dict[str, str]] = []
+    for p in projects[:3]:
+        ptitle = p.get("title") or "Your Project"
+        ptech = ", ".join(p.get("technologies") or cand_skills[:4]) or "your stack"
+        project_questions.append(
+            {
+                "project": ptitle,
+                "question": f"Walk through the architecture of '{ptitle}' ({ptech}). What bottleneck or edge case did you solve, and how did you measure its performance?",
+                "why_asked": f"Connects your verified project '{ptitle}' directly to {comp}'s {role} requirements.",
+            }
+        )
+
+    is_early_startup = bool(job and job.source_platform == "freshly_funded_radar") or "seed" in jd.lower() or "founding" in role.lower()
+    rounds = (
+        [
+            "Round 1: 30-min Founder / CTO Architecture & Project Deep-Dive (defend your past projects & OSS PRs)",
+            "Round 2: Practical Build / Take-Home Feature (API, debugging, schema design over LeetCode trivia)",
+            "Round 3: Culture, Ownership & Equity/Offer Clarification",
+        ]
+        if is_early_startup
+        else [
+            "Round 1: Online Assessment (DSA arrays/trees/graphs/DP + SQL/CS fundamentals)",
+            "Round 2: Technical Interview 1 (Coding + OS/DBMS/CN + resume project deep-dive)",
+            "Round 3: Technical / Hiring Manager Round (System tradeoffs, scalability & behavioral STAR)",
+        ]
+    )
+
+    return {
+        "company_name": comp,
+        "role_title": role,
+        "matched_skills": matched[:10],
+        "missing_skill_gaps": missing[:8],
+        "project_defense_questions": project_questions,
+        "round_breakdown": rounds,
+        "zero_training_notice": "Generated ephemerally from your encrypted vault for your session only — never retained for model training.",
     }

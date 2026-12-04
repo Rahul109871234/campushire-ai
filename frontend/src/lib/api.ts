@@ -521,3 +521,103 @@ export const runFullWorkflow = (resumeId?: string, includeLiveWeb = false) =>
   });
 
 export const listAgentRuns = () => reqJson<AgentRunRecord[]>(`${API_BASE}/agents/runs`).catch(() => []);
+
+// Ephemeral client temporary cache (sessionStorage only with 30-min TTL — never stored persistently)
+const CACHE_PREFIX = "campushire_tmp_";
+const DEFAULT_TTL_MS = 30 * 60 * 1000;
+
+export function setSessionCache<T>(key: string, data: T, ttlMs = DEFAULT_TTL_MS): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      `${CACHE_PREFIX}${key}`,
+      JSON.stringify({ expiresAt: Date.now() + ttlMs, data })
+    );
+  } catch {
+    // Ignore storage quota issues gracefully
+  }
+}
+
+export function getSessionCache<T>(key: string): T | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${CACHE_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { expiresAt: number; data: T };
+    if (Date.now() > parsed.expiresAt) {
+      window.sessionStorage.removeItem(`${CACHE_PREFIX}${key}`);
+      return null;
+    }
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+export function clearEphemeralClientCache(): number {
+  if (typeof window === "undefined") return 0;
+  let cleared = 0;
+  const keysToRemove: string[] = [];
+  for (let i = 0; i < window.sessionStorage.length; i++) {
+    const k = window.sessionStorage.key(i);
+    if (k && k.startsWith(CACHE_PREFIX)) keysToRemove.push(k);
+  }
+  for (const k of keysToRemove) {
+    window.sessionStorage.removeItem(k);
+    cleared += 1;
+  }
+  return cleared;
+}
+
+export interface PrivacySecurityStatus {
+  encryption_at_rest: {
+    enabled: boolean;
+    algorithm: string;
+    encrypted_fields: string[];
+    resumes_encrypted: number;
+    resumes_total: number;
+    all_resumes_encrypted: boolean;
+  };
+  storage_architecture: {
+    client_browser: string;
+    server_cloud_db: string;
+    user_data_ownership: string;
+  };
+  ai_training_policy: {
+    no_ai_training: boolean;
+    inference_only: boolean;
+    cross_user_isolation: boolean;
+    description: string;
+  };
+  vault_counts: {
+    resumes: number;
+    outreach_drafts: number;
+    applications: number;
+  };
+}
+
+export interface InterviewPrepResponse {
+  company_name: string;
+  role_title: string;
+  matched_skills: string[];
+  missing_skill_gaps: string[];
+  project_defense_questions: { project: string; question: string; why_asked: string }[];
+  round_breakdown: string[];
+  zero_training_notice: string;
+}
+
+export const fetchPrivacyStatus = () => reqJson<PrivacySecurityStatus>(`${API_BASE}/privacy/status`);
+export const encryptServerVault = () =>
+  reqJson<{ status: string; algorithm: string; records_processed: Record<string, number> }>(`${API_BASE}/privacy/encrypt-vault`, {
+    method: "POST",
+  });
+export const exportPrivacyVault = (studentId?: string) => {
+  const qs = studentId ? `?student_id=${encodeURIComponent(studentId)}` : "";
+  return reqJson<Record<string, unknown>>(`${API_BASE}/privacy/export-vault${qs}`);
+};
+export const generateInterviewPrep = (payload: { resume_id?: string; job_id?: string; company_name?: string; job_title?: string }) =>
+  reqJson<InterviewPrepResponse>(`${API_BASE}/interview/prep`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });

@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     api_prefix: str = "/api/v1"
     log_level: str = "INFO"
     campushire_api_key: str = ""
+    campushire_encryption_key: str = ""
 
     database_url: str = f"sqlite:///{(DATA_DIR / 'campushire.db').as_posix()}"
 

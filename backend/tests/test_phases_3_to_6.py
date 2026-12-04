@@ -556,3 +556,11 @@ def test_agent_manifest_llms_txt_and_agent_run(client):
     assert rdata["tailored_ats_resume"]["ats_score"] > 0
     assert rdata["outreach_draft"] is not None
     assert rdata["outreach_draft"]["approval_status"] == "pending_review"
+
+
+def test_empty_database_url_falls_back_to_sqlite(monkeypatch):
+    from app.core.config import Settings
+
+    monkeypatch.setenv("DATABASE_URL", "")
+    s = Settings()
+    assert s.database_url.startswith("sqlite:///")

@@ -25,7 +25,8 @@ jobs:
           GOOGLE_CX: ${{ secrets.GOOGLE_CX }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL || 'sqlite:///./data/campushire.db' }}
         run: python -u scrape_live.py --max-new-startups 100 --export-csv
       - uses: actions/upload-artifact@v4
         with:

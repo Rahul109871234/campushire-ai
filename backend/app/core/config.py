@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import List
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,6 +26,13 @@ class Settings(BaseSettings):
     campushire_api_key: str = ""
 
     database_url: str = f"sqlite:///{(DATA_DIR / 'campushire.db').as_posix()}"
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _fallback_empty_db_url(cls, v: object) -> str:
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        return f"sqlite:///{(DATA_DIR / 'campushire.db').as_posix()}"
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 

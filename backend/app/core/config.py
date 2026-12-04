@@ -32,7 +32,13 @@ class Settings(BaseSettings):
     @classmethod
     def _fallback_empty_db_url(cls, v: object) -> str:
         if isinstance(v, str) and v.strip():
-            return v.strip()
+            raw = v.strip()
+            if raw.startswith("sqlite:///./"):
+                rel = raw[len("sqlite:///./"):]
+                resolved = (BASE_DIR / rel).resolve()
+                resolved.parent.mkdir(parents=True, exist_ok=True)
+                return f"sqlite:///{resolved.as_posix()}"
+            return raw
         return f"sqlite:///{(DATA_DIR / 'campushire.db').as_posix()}"
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"

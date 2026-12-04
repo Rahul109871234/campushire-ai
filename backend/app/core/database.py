@@ -1,6 +1,7 @@
 """SQLAlchemy database engine and session management."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Generator
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -10,6 +11,9 @@ from app.core.config import settings
 
 def _build_engine(url: str):
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+    if url.startswith("sqlite:///") and ":memory:" not in url:
+        db_file = Path(url[len("sqlite:///"):])
+        db_file.parent.mkdir(parents=True, exist_ok=True)
     return create_engine(url, connect_args=connect_args, future=True)
 
 

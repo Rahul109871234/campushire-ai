@@ -1,82 +1,89 @@
-# CampusHire AI — System Architecture
+# CampusHire AI — System Architecture & Feature Overview
 
-## 1. High-Level Topology
+> **Repository:** https://github.com/Rahul109871234/campushire-ai  
+> **Stack:** FastAPI (Python 3.13) · Next.js 15 / React 19 Installable PWA · SQLAlchemy (SQLite / PostgreSQL + pgvector) · Fernet AES/HMAC Vault · Chrome/Edge MV3 Extension · Agent-Ready REST API
+
+---
+
+## 1. High-Level System Architecture
 
 ```mermaid
-flowchart LR
-    UI["Next.js Dashboard (TS + Tailwind)"] --> API["FastAPI REST API (/api/v1)"]
-    API --> ORCH["Central Agent Orchestrator"]
-    API --> DB["PostgreSQL + pgvector (SQLite in local dev)"]
-    API --> REDIS["Redis Cache / Celery Broker"]
-    REDIS --> WORKER["Celery Background Workers"]
-    WORKER --> ORCH
+flowchart TB
+    subgraph Client["Client Layer (Zero Persistent PII)"]
+        PWA["Next.js 15 Dashboard & PWA (sessionStorage 30m TTL Cache)"]
+        EXT["Chrome / Edge MV3 Auto-Tracker Extension"]
+        AGENT["External AI Agents (Claude / GPT / LangChain / Antigravity)"]
+    end
 
-    ORCH --> A1["1. ResumeParserAgent"]
-    ORCH --> A2["2. JobDiscoveryAgent"]
-    ORCH --> A3["3. StartupDiscoveryAgent"]
-    ORCH --> A4["4. JobMatchingAgent"]
-    ORCH --> A5["5. ReferralMatchingAgent"]
-    ORCH --> A6["6. OutreachGenerationAgent"]
-    ORCH --> A7["7. VerificationAgent"]
-    ORCH --> A8["8. ApplicationTrackingAgent"]
+    subgraph API["FastAPI Server & Security Boundary (/api/v1)"]
+        AUTH["Optional X-API-Key Guard + Rate-Safe Proxy"]
+        ROUTES["Versioned REST Routers + /llms.txt + /agent/manifest + /agent/run"]
+        SCHED["6-Hour Background Auto-Sync Lifespan Loop"]
+    end
 
-    A1 & A4 & A6 --> LLM["LLM & Embedding Abstraction Layer"]
+    subgraph Agents["CentralOrchestrator & Specialized Agents"]
+        A1["ResumeParserAgent (PDF/DOCX -> Structured JSON)"]
+        A2["ResumeTailorAgent (Jake's Resume + XYZ/KPI + DOCX/PDF Export)"]
+        A3["JobDiscoveryAgent (Workday, GH, Lever, Ashby, Unstop, Instahyre, Internshala, FF Radar)"]
+        A4["StartupDiscoveryAgent (YC OSS, FF Radar, Inc42 Day-0 RSS)"]
+        A5["VerificationAgent (link_health, Fraud, Payment-Scam & Expiry Audit)"]
+        A6["JobMatchingAgent (30/25/20/15/10 Explainable Scoring)"]
+        A7["ReferralMatchingAgent (Consent CSV/ZIP + Job-URL Lookup)"]
+        A8["OutreachGenerationAgent (Approval-Gated + Inline Draft Editor)"]
+        A9["ApplicationTrackingAgent + Read-Only IMAP/Text Email Sync + Interview Prep"]
+    end
+
+    subgraph Privacy["Zero-Training AI & Encrypted Data Vault"]
+        LLM["Sarvam AI / OpenAI / Local CPU or NVIDIA CUDA (X-No-Training: true, store=false)"]
+        SEC["security.py (Fernet AES-128-CBC + HMAC-SHA256 Field Encryption)"]
+        DB["Encrypted SQLite (Dev) / Cloud PostgreSQL (Prod)"]
+    end
+
+    PWA --> API
+    EXT --> API
+    AGENT --> API
+    ROUTES --> Agents
+    SCHED --> A3 & A4
+    A1 & A2 & A8 --> LLM
+    Agents --> SEC
+    SEC --> DB
 ```
 
 ---
 
-## 2. Multi-Agent Contract
+## 2. How the Privacy & Storage Model Works
 
-Every agent inherits from `BaseAgent` (`backend/app/agents/base.py`) and returns a standardized `AgentResult`:
-
-- `agent_name`: Identifier of the agent.
-- `status`: `success | partial | failed`.
-- `data`: Typed, schema-validated payload.
-- `logs`: Timestamped structured execution trace.
-- `source_references`: Exact URLs, file names, or API endpoints consulted.
-- `warnings`: Missing fields, rate-limit pauses, or verification flags.
-- `duration_ms`: Execution latency.
-
-Retry logic (`max_retries`, exponential backoff) and graceful degradation are built into `BaseAgent.run_with_retry()`.
+| Layer | Storage Mechanism | Data Policy |
+|---|---|---|
+| **Browser Client** | Ephemeral `window.sessionStorage` with 30-min TTL (`api.ts`) | Holds temporary UI filters/tab cache only; clears on tab close or 1-click purge. |
+| **Server / Cloud Database** | SQLAlchemy `EncryptedText` & `EncryptedJSON` TypeDecorators (`core/security.py`) | Automatically encrypts `resumes.raw_text`, `resumes.structured_profile`, `outreach_drafts.body`, `applications.notes`, and `linkedin_connections.email` using **Fernet (AES-128-CBC + HMAC-SHA256)** at rest. |
+| **AI Model Inference** | `SarvamChatProvider`, `OpenAIChatProvider`, Local Deterministic / CUDA Embeddings (`core/llm.py`) | Strict inference-only: sets `store=False` and `X-No-Training: true` / `X-Data-Retention: none`; user data is isolated per `student_id` and never used to train or fine-tune models. |
+| **User Portability** | `GET /api/v1/privacy/status`, `/export-vault`, `DELETE /purge` | Users can inspect ciphertext encryption coverage, download their private JSON vault, or permanently delete their data at any time. |
 
 ---
 
-## 3. Core Modules
+## 3. Complete Feature Overview (By Module)
 
-### A. Resume Intelligence Engine (`ResumeParserAgent`)
-- **Inputs**: PDF (`pypdfium2`), DOCX (`python-docx`), or UTF-8 plain text.
-- **Extraction**: Section-aware deterministic parser + optional LLM enrichment (strictly constrained to extracted document text—never hallucinating skills or dates).
-- **Extracted Fields**: Student name (if present), institution, degree, branch, graduation year, CGPA (only if explicitly stated), programming languages, frameworks/tools, domains (ML, NLP, Distributed Systems, Embedded, VLSI, etc.), projects, work/research experience, achievements, certifications, preferred locations, availability & duration.
-- **Embeddings**: Generates normalized dense semantic vectors via `EmbeddingService` (pluggable OpenAI / local hash-projection n-gram embedding fallback so semantic search works completely offline).
+1. **Resume Intelligence & Standard ATS Tailor (`ResumeParserAgent`, `ResumeTailorAgent`):**
+   - Extracts structured skills, projects, education, and GPAs from PDF/DOCX without inventing missing fields.
+   - Formats tailored resumes using **Jake's Resume** single-column layout + **Google X-Y-Z Impact** bullets (*What was built + Engineering How + Verified KPI*), highlighting verified metrics and flagging unquantified projects (`kpi_prompt`).
+   - Includes an **Inline Bullet / KPI Editor** in the UI preview before exporting clean **ATS DOCX** or **selectable-text PDF**.
 
-### B. Autonomous Job Discovery Agent (`JobDiscoveryAgent`)
-- **Permitted Adapters**:
-  1. **Greenhouse Adapter**: Public JSON board API (`https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true`).
-  2. **Lever Adapter**: Public postings JSON API (`https://api.lever.co/v0/postings/{company}?mode=json`).
-  3. **Official Career Page / RSS Adapter**: Robots-compliant HTML & JSON-LD (`JobPosting` schema.org) extractor.
-  4. **Search Discovery Adapter**: DuckDuckGo (`ddgs`) permitted web discovery across Indian tech hubs & startup incubators (T-Hub, NSRCEL, C-CAMP, TiE, YC directory).
-  5. **Curated Seed Dataset**: Verified Indian startup & research internship registry for Bengaluru, Hyderabad, Pune, Mumbai, Delhi NCR, and Remote India.
-- **Strict Non-Invention**: Fields not published at the source (such as `stipend_text` or `application_deadline`) stay `null`.
+2. **Autonomous Multi-Source Discovery & Verification (`JobDiscoveryAgent`, `StartupDiscoveryAgent`, `VerificationAgent`):**
+   - Pulls live roles every 6 hours from **Workday**, **Greenhouse**, **Lever**, **Ashby**, **SmartRecruiters**, **Instahyre**, **Internshala**, **Unstop**, **Remotive**, **Inc42 Day-0 India funding RSS**, **YC Directory**, and **Freshly-Funded Startups Radar** (`startups_hub.json`).
+   - Excludes `US Work Auth Only` postings (retaining `India / APAC` and `Worldwide-Remote`), drops broken links via `link_health.json`, and surfaces **`True Founding`**, **`VC Backers`**, **`Salary / Stipend Disclosed`**, and **`OSS PR Backdoor`** links.
+   - Flags payment scams, free-mail recruiter mismatches, and expired deadlines (`Verified`, `Listed`, `Unverified`, `Expired`).
 
-### C. Opportunity Verification Agent (`VerificationAgent`)
-Classifies every discovered role before presentation:
-- **`Verified`**: Confirmed directly on official company careers page or official ATS board (`boards.greenhouse.io`, `jobs.lever.co`, official company domain) with active HTTP 200 and non-expired status.
-- **`Listed`**: Found on a credible third-party board/directory (e.g., Wellfound, Internshala, Naukri, YC directory) without direct employer ATS confirmation yet.
-- **`Unverified`**: Missing clear employer identity, broken/blocked application URL, or conflicting metadata.
-- **`Expired`**: Explicit closed/archived markers (`no longer accepting`, HTTP 404/410) or passed `application_deadline`.
-- **Fraud & Anomaly Checks**: Flags suspicious payment requests ("registration fee", "security deposit", "training fee", "pay to apply"), personal free-email recruiter mismatches (`@gmail.com` claiming to be a major MNC), and fuzzy/exact duplicates.
+3. **Explainable Matching, Startup Equity Simulator & Interview Prep:**
+   - Scores matches on **Skills (30%)**, **Projects (25%)**, **Role (20%)**, **Eligibility (15%)**, and **Location (10%)**.
+   - **Equity Red-Flag & Dilution Simulator:** Models Seed / Series A–C dilution, flags the **90-day post-termination exercise trap**, and checks **double-trigger acceleration**.
+   - **Role-Specific Interview Prep (`POST /api/v1/interview/prep`):** Generates project-defense questions grounded in the student's actual resume projects, missing-skill gaps, and startup vs. MNC round breakdowns.
 
-### D. AI Job Matching Engine (`JobMatchingAgent`)
-Configurable weighted rubric (default):
-- Technical skill alignment: **30%**
-- Project relevance: **25%**
-- Role alignment: **20%**
-- Graduation year & eligibility: **15%**
-- Location & availability: **10%**
-Outputs transparent factor scores, why the student matches, missing skills, eligibility concerns, recommended prep, and priority (`High | Medium | Low`). Never claims hiring probability.
+4. **Referral Network, Outreach Copilot & Automated Application Tracker:**
+   - Consent-based LinkedIn CSV/ZIP export import (zero private scraping) + **Smart Job URL -> Referrer Lookup** (`POST /api/v1/referrals/find-by-link`).
+   - Editable, **approval-gated Outreach Copilot** + 1-click **`Tailor + Outreach`**.
+   - **Chrome/Edge MV3 Auto-Tracker Extension** + **Read-Only IMAP/Text Email Status Sync** advancing stages with 5-day follow-up reminders.
 
----
-
-## 4. 12-Step Orchestration Workflow
-
-1. Student uploads resume (PDF/DOCX) -> 2. `ResumeParserAgent` extracts structured JSON & embeddings -> 3. `JobDiscoveryAgent` pulls candidate roles across approved sources -> 4. Deduplicate & drop stale entries -> 5. `VerificationAgent` audits employer authenticity, payment scams, and deadlines -> 6. `JobMatchingAgent` scores against profile -> 7. Rank recommendations -> 8. `StartupDiscoveryAgent` & `ReferralMatchingAgent` map contacts/connections -> 9. `OutreachGenerationAgent` prepares reviewable drafts -> 10. Dashboard presents verified recommendations -> 11. Student explicitly approves applications/messages -> 12. `ApplicationTrackingAgent` records status & follow-up reminders.
+5. **Plug-and-Play External AI Agent API & Installable PWA:**
+   - Exposes `/llms.txt`, `/openapi.json`, `/api/v1/agent/manifest`, `POST /api/v1/agent/run`, and `SKILL.md` (with optional `X-API-Key` auth).
+   - Serves as an installable standalone **PWA** (`manifest.webmanifest`, `sw.js`) with **Render (`render.yaml`) + Vercel** deployment support.

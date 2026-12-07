@@ -65,7 +65,7 @@ class CentralOrchestrator:
             return r
         r = self.db.query(Resume).order_by(Resume.created_at.desc()).first()
         if not r:
-            raise KeyError("No resume uploaded yet. Upload a resume or load the Aarav Sharma demo first.")
+            raise KeyError("No resume uploaded yet. Upload a resume or load the demo profile first.")
         return r
 
     # ── Phase 1 ───────────────────────────────────────────────────────────────
@@ -78,6 +78,7 @@ class CentralOrchestrator:
         college: Optional[str] = None,
         graduation_year: Optional[int] = None,
         preferred_locations: Optional[List[str]] = None,
+        student_id: Optional[str] = None,
     ) -> Resume:
         res = self.resume_agent.run_with_retry(
             raw_text=raw_text,
@@ -96,7 +97,9 @@ class CentralOrchestrator:
         resolved_email = profile.get("email")
 
         student: Optional[Student] = None
-        if resolved_email:
+        if student_id:
+            student = self.db.query(Student).filter(Student.id == student_id).first()
+        if not student and resolved_email:
             student = self.db.query(Student).filter(Student.email == resolved_email).first()
         if not student:
             student = (
@@ -509,7 +512,7 @@ class CentralOrchestrator:
         parsed = parse_linkedin_connections_csv(csv_bytes)
         return self._upsert_connections_and_match(parsed, student_id)
 
-    def import_linkedin_export_bundle(self, source: Path | bytes) -> Dict[str, Any]:
+    def import_linkedin_export_bundle(self, source: Path | bytes, student_id: Optional[str] = None) -> Dict[str, Any]:
         bundle = parse_linkedin_export_bundle(source)
         resume = self.ingest_resume(
             raw_text=bundle["resume_text"],
@@ -519,6 +522,7 @@ class CentralOrchestrator:
             college=bundle["college"],
             graduation_year=bundle["graduation_year"],
             preferred_locations=bundle["preferred_locations"],
+            student_id=student_id,
         )
         # Ensure preferred_roles includes LinkedIn Job Seeker Preferences
         student = self.db.query(Student).filter(Student.id == resume.student_id).first()

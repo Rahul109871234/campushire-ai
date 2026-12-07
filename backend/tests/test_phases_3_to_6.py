@@ -33,6 +33,20 @@ def client():
 
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as c:
+        reg = c.post(
+            "/api/v1/auth/register",
+            json={
+                "full_name": "Aarav Sharma",
+                "email": "aarav.phase36@example.edu",
+                "password": "TestPassword#2026",
+                "college": "PDPM IIITDM Jabalpur",
+                "branch": "CSE",
+                "graduation_year": 2027,
+                "dpdp_consent_given": True,
+            },
+        )
+        assert reg.status_code == 201, reg.text
+        c.headers["Authorization"] = f"Bearer {reg.json()['access_token']}"
         yield c
     app.dependency_overrides.clear()
     test_engine.dispose()
@@ -61,7 +75,7 @@ def test_linkedin_csv_parsing_and_categorization():
 
 
 def test_full_12_step_workflow_phases_3_to_6(client: TestClient):
-    # 1. Seed Aarav Sharma profile
+    # 1. Seed synthetic demo profile (Aarav Sharma)
     res = client.post("/api/v1/resumes/seed-demo")
     assert res.status_code == 201
     resume = res.json()
@@ -92,7 +106,7 @@ def test_full_12_step_workflow_phases_3_to_6(client: TestClient):
     assert "does not represent hiring probability" in top["disclaimer"].lower()
     assert top["weights_used"]["skills"] == pytest.approx(0.30, rel=1e-2)
     assert isinstance(top["match_reasons"], list) and len(top["match_reasons"]) >= 1
-    # Aarav Sharma (CS) should rank AI/Backend higher than VLSI
+    # Synthetic CS candidate should rank AI/Backend higher than VLSI
     top_roles = [m["job"]["role_category"] for m in matches[:4]]
     assert "VLSI / Semiconductor Intern" not in top_roles
 
@@ -201,7 +215,7 @@ def test_linkedin_zip_export_import_and_summary(client: TestClient):
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("Profile.csv", "First Name,Last Name,Headline,Summary,Geo Location\nAarav,Sharma,Co-Founder,Distributed systems & ML,Hyderabad\n")
+        zf.writestr("Profile.csv", "First Name,Last Name,Headline,Summary,Geo Location\nAarav,Sharma,Builder,Distributed systems & ML,Hyderabad\n")
         zf.writestr("Education.csv", "School Name,Start Date,End Date,Degree Name\nIndian Institute of Information Technology Design and Manufacturing Jabalpur,Aug 2024,Jul 2028,B.Tech\n")
         zf.writestr("Skills.csv", "Name\nPython\nMachine Learning\nREST APIs\n")
         zf.writestr("Connections.csv", "First Name,Last Name,URL,Email Address,Company,Position\nAnanya,Sharma,https://linkedin.com/in/as,,Razorpay,Engineering Manager\n")
@@ -567,7 +581,7 @@ def test_empty_database_url_falls_back_to_sqlite(monkeypatch):
 
 
 def test_privacy_vault_encryption_zero_training_and_interview_prep(client):
-    # Seed Aarav Sharma resume -> encrypted at rest via Fernet
+    # Seed synthetic demo resume -> encrypted at rest via Fernet
     seed = client.post("/api/v1/resumes/seed-demo")
     assert seed.status_code in (200, 201)
     rid = seed.json()["id"]

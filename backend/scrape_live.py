@@ -18,7 +18,7 @@ from app.agents.orchestrator import CentralOrchestrator
 from app.core.config import DATA_DIR
 from app.core.database import SessionLocal, init_db
 from app.models.entities import Job, Startup
-from app.services.demo_profiles import build_aarav_sharma_pdf_bytes
+from app.services.demo_profiles import build_demo_student_pdf_bytes
 from app.services.resume_extractors import extract_text_from_bytes
 
 
@@ -35,7 +35,7 @@ def main() -> int:
     try:
         orch = CentralOrchestrator(db)
         if db.query(Startup).count() == 0:
-            pdf_bytes = build_aarav_sharma_pdf_bytes()
+            pdf_bytes = build_demo_student_pdf_bytes()
             text, ext = extract_text_from_bytes(pdf_bytes, "sample_demo_resume.pdf")
             orch.ingest_resume(text, "sample_demo_resume.pdf", ext)
 
@@ -70,7 +70,7 @@ def main() -> int:
             flush=True,
         )
 
-        print("3) Re-computing Aarav Sharma job matches...", flush=True)
+        print("3) Re-computing demo profile job matches...", flush=True)
         matches = orch.compute_matches()
         print(f"   -> Ranked {len(matches)} matches (Top score: {matches[0].total_score if matches else 0}%)", flush=True)
 

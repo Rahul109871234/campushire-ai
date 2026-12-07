@@ -10,13 +10,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.agents.referral_matching import parse_linkedin_connections_csv
-
-
-DEFAULT_EXPORT_PATH = Path(__file__).resolve().parents[3].parent / "Basic_LinkedInDataExport_11-28-2026.zip"
+from app.core.security import validate_safe_zip_bytes
 
 
 def _read_member_bytes(source: Path | bytes, rel_path: str) -> Optional[bytes]:
     if isinstance(source, (bytes, bytearray)):
+        validate_safe_zip_bytes(bytes(source))
         with zipfile.ZipFile(io.BytesIO(source), "r") as zf:
             norm_target = rel_path.replace("\\", "/").lstrip("/").lower()
             for name in zf.namelist():
@@ -72,10 +71,6 @@ def parse_linkedin_export_bundle(source: Path | bytes) -> Dict[str, Any]:
 
     p0 = profile_rows[0] if profile_rows else {}
     full_name = f"{p0.get('First Name', '')} {p0.get('Last Name', '')}".strip() or "LinkedIn Student Profile"
-    # Preserve prefix if user resume filename starts with DEMO_STUDENT -> keep full factual name
-    app_resume_names = [r.get("Resume Name", "") for r in applied_rows if r.get("Resume Name")]
-    if any("demo_student" in rn.lower() for rn in app_resume_names) and full_name.lower() == "demo_student":
-        full_name = "Aarav Sharma"
 
     headline = p0.get("Headline", "")
     summary = p0.get("Summary", "")
@@ -157,6 +152,7 @@ def parse_linkedin_export_bundle(source: Path | bytes) -> Dict[str, Any]:
     )
 
     saved_items: List[Dict[str, Any]] = []
+    app_resume_names = [r.get("Resume Name", "").strip() for r in applied_rows if r.get("Resume Name", "").strip()]
     seen_app_keys: set[Tuple[str, str]] = set()
     for r in applied_rows:
         comp = r.get("Company Name", "").strip()

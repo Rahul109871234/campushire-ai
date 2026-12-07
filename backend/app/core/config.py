@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     campushire_api_key: str = ""
     campushire_encryption_key: str = ""
+    campushire_jwt_secret: str = ""
 
     database_url: str = f"sqlite:///{(DATA_DIR / 'campushire.db').as_posix()}"
 
@@ -80,7 +81,8 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        origins = [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip() and o.strip() != "*"]
+        return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
 
 
 settings = Settings()

@@ -32,6 +32,17 @@ from app.agents.verification import VerificationAgent
 from app.core.config import DATA_DIR, settings
 from app.core.database import get_db
 from app.core.llm import get_embedding_provider, get_llm_provider
+from app.core.security import (
+    MAX_UPLOAD_BYTES,
+    ZERO_AI_TRAINING_POLICY,
+    check_rate_limit,
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    validate_safe_zip_bytes,
+    validate_upload_bytes,
+    verify_password,
+)
 from app.models.entities import (
     AgentRun,
     Application,
@@ -73,12 +84,157 @@ from app.schemas.contracts import (
     TailorResumeExportRequest,
     TailorResumeRequest,
 )
-from app.services.demo_profiles import build_aarav_sharma_pdf_bytes, ensure_sample_resumes_on_disk
+from app.services.demo_profiles import build_demo_student_pdf_bytes, ensure_sample_resumes_on_disk
 from app.services.email_status_sync import classify_application_email, fetch_recent_imap_emails
-from app.services.linkedin_export_loader import DEFAULT_EXPORT_PATH
 from app.services.resume_extractors import extract_text_from_bytes
 
 router = APIRouter()
+
+
+class AuthRegisterRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=150)
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=8, max_length=128)
+    college: str = Field(default="PDPM IIITDM Jabalpur", max_length=255)
+    degree: str = Field(default="B.Tech", max_length=100)
+    branch: str = Field(default="CSE", max_length=120)
+    graduation_year: int = Field(default=2027, ge=2020, le=2035)
+    role: str = Field(default="student")
+    dpdp_consent_given: bool = False
+
+
+class AuthLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+def _serialize_student(s: Student) -> Dict[str, Any]:
+    return {
+        "id": s.id,
+        "full_name": s.full_name,
+        "email": s.email,
+        "college": s.college,
+        "degree": s.degree,
+        "branch": s.branch,
+        "graduation_year": s.graduation_year,
+        "role": s.role or "student",
+        "dpdp_consent_given": bool(s.dpdp_consent_given),
+        "dpdp_consent_at": s.dpdp_consent_at.isoformat() if s.dpdp_consent_at else None,
+        "opt_in_community_share": bool(s.opt_in_community_share),
+    }
+
+
+def get_current_student(
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    db: Session = Depends(get_db),
+) -> Student:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required. Sign in with a valid Bearer token.",
+        )
+    token = authorization.split(" ", 1)[1].strip()
+    claims = decode_access_token(token)
+    if not claims or not claims.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired session token. Please sign in again.",
+        )
+    student = db.query(Student).filter(Student.id == claims["sub"]).first()
+    if not student:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account no longer exists.")
+    return student
+
+
+@router.post("/auth/register", status_code=status.HTTP_201_CREATED)
+def register_student(req: AuthRegisterRequest, db: Session = Depends(get_db)):
+    if not req.dpdp_consent_given:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit DPDP Act 2023 consent is required before creating an account or storing personal data.",
+        )
+    email_norm = req.email.strip().lower()
+    existing = db.query(Student).filter(Student.email == email_norm).first()
+    if existing and existing.password_hash:
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    now = datetime.now(timezone.utc)
+    if existing:
+        existing.full_name = req.full_name.strip()
+        existing.college = req.college.strip()
+        existing.degree = req.degree.strip()
+        existing.branch = req.branch.strip()
+        existing.graduation_year = req.graduation_year
+        existing.role = "placement_officer" if req.role == "placement_officer" else "student"
+        existing.password_hash = hash_password(req.password)
+        existing.dpdp_consent_given = True
+        existing.dpdp_consent_at = now
+        st = existing
+    else:
+        st = Student(
+            full_name=req.full_name.strip(),
+            email=email_norm,
+            college=req.college.strip(),
+            degree=req.degree.strip(),
+            branch=req.branch.strip(),
+            graduation_year=req.graduation_year,
+            role="placement_officer" if req.role == "placement_officer" else "student",
+            password_hash=hash_password(req.password),
+            dpdp_consent_given=True,
+            dpdp_consent_at=now,
+        )
+        db.add(st)
+    db.commit()
+    db.refresh(st)
+    token = create_access_token(st.id, st.email, role=st.role or "student", college=st.college)
+    return {"access_token": token, "token_type": "bearer", "student": _serialize_student(st)}
+
+
+@router.post("/auth/login")
+def login_student(req: AuthLoginRequest, db: Session = Depends(get_db)):
+    email_norm = req.email.strip().lower()
+    st = db.query(Student).filter(Student.email == email_norm).first()
+    if not st or not verify_password(req.password, st.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
+    token = create_access_token(st.id, st.email, role=st.role or "student", college=st.college)
+    return {"access_token": token, "token_type": "bearer", "student": _serialize_student(st)}
+
+
+@router.post("/auth/demo-session")
+def start_demo_session(dpdp_consent_given: bool = True, db: Session = Depends(get_db)):
+    """Create/sign in an isolated synthetic demo student session (Aarav Sharma)."""
+    if not dpdp_consent_given:
+        raise HTTPException(status_code=400, detail="DPDP consent confirmation is required to start a demo session.")
+    email_norm = "aarav.demo@example.edu"
+    st = db.query(Student).filter(Student.email == email_norm).first()
+    now = datetime.now(timezone.utc)
+    if not st:
+        st = Student(
+            full_name="Aarav Sharma",
+            email=email_norm,
+            college="PDPM IIITDM Jabalpur",
+            degree="B.Tech",
+            branch="CSE",
+            graduation_year=2027,
+            role="student",
+            password_hash=hash_password("DemoOnly#2027"),
+            dpdp_consent_given=True,
+            dpdp_consent_at=now,
+        )
+        db.add(st)
+        db.commit()
+        db.refresh(st)
+    elif not st.dpdp_consent_given:
+        st.dpdp_consent_given = True
+        st.dpdp_consent_at = now
+        db.commit()
+        db.refresh(st)
+    token = create_access_token(st.id, st.email, role=st.role or "student", college=st.college)
+    return {"access_token": token, "token_type": "bearer", "student": _serialize_student(st)}
+
+
+@router.get("/auth/me")
+def get_me(current_student: Student = Depends(get_current_student)):
+    return _serialize_student(current_student)
 
 
 def _to_resume_response(r: Resume) -> ResumeResponse:
@@ -180,18 +336,21 @@ def health_check(db: Session = Depends(get_db)):
         "environment": settings.app_env,
         "llm_provider": llm.name if llm else "local_deterministic",
         "embedding_provider": provider.name,
+        "auth_required": True,
         "implemented_phases": [1, 2, 3, 4, 5, 6],
         "counts": {
-            "resumes": db.query(Resume).count(),
             "jobs": db.query(Job).count(),
-            "matches": db.query(JobMatch).count(),
-            "applications": db.query(Application).count(),
+            "startups": db.query(Startup).count(),
         },
     }
 
 
 @router.get("/agents/runs")
-def list_agent_runs(limit: int = Query(25, ge=1, le=100), db: Session = Depends(get_db)):
+def list_agent_runs(
+    limit: int = Query(25, ge=1, le=100),
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     runs = db.query(AgentRun).order_by(AgentRun.created_at.desc()).limit(limit).all()
     return [
         {
@@ -215,13 +374,24 @@ async def upload_resume(
     college: Optional[str] = Form(default=None),
     graduation_year: Optional[int] = Form(default=None),
     preferred_locations: Optional[str] = Form(default=None),
+    dpdp_consent: Optional[bool] = Form(default=None),
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
+    if dpdp_consent:
+        current_student.dpdp_consent_given = True
+        current_student.dpdp_consent_at = datetime.now(timezone.utc)
+        db.commit()
+    if not current_student.dpdp_consent_given:
+        raise HTTPException(status_code=400, detail="DPDP data processing consent must be accepted before uploading a resume.")
+
     content = await file.read()
     try:
+        validate_upload_bytes(content, MAX_UPLOAD_BYTES)
         raw_text, ext = extract_text_from_bytes(content, file.filename or "resume.txt")
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        code = 413 if "security limit" in str(exc).lower() else 400
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
 
     loc_list = [x.strip() for x in preferred_locations.split(",") if x.strip()] if preferred_locations else None
     orchestrator = CentralOrchestrator(db)
@@ -229,10 +399,11 @@ async def upload_resume(
         raw_text=raw_text,
         filename=file.filename or "resume",
         file_type=ext,
-        student_name=student_name,
-        college=college,
-        graduation_year=graduation_year,
+        student_name=student_name or current_student.full_name,
+        college=college or current_student.college,
+        graduation_year=graduation_year or current_student.graduation_year,
         preferred_locations=loc_list,
+        student_id=current_student.id,
     )
     if db.query(Job).filter(Job.is_suspicious.is_(False)).count() > 0:
         orchestrator.compute_matches(resume_id=resume.id)
@@ -240,42 +411,63 @@ async def upload_resume(
 
 
 @router.post("/resumes/seed-demo", response_model=ResumeResponse, status_code=status.HTTP_201_CREATED)
-def seed_aarav_sharma_demo(db: Session = Depends(get_db)):
+def seed_demo_student_resume(
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     ensure_sample_resumes_on_disk()
-    pdf_bytes = build_aarav_sharma_pdf_bytes()
+    pdf_bytes = build_demo_student_pdf_bytes()
     raw_text, ext = extract_text_from_bytes(pdf_bytes, "sample_demo_resume.pdf")
     orchestrator = CentralOrchestrator(db)
     resume = orchestrator.ingest_resume(
         raw_text=raw_text,
         filename="sample_demo_resume.pdf",
         file_type=ext,
+        student_id=current_student.id,
     )
     return _to_resume_response(resume)
 
 
 @router.get("/resumes", response_model=List[ResumeResponse])
-def list_resumes(db: Session = Depends(get_db)):
-    rows = db.query(Resume).order_by(Resume.created_at.desc()).all()
+def list_resumes(current_student: Student = Depends(get_current_student), db: Session = Depends(get_db)):
+    rows = (
+        db.query(Resume)
+        .filter(Resume.student_id == current_student.id)
+        .order_by(Resume.created_at.desc())
+        .all()
+    )
     return [_to_resume_response(r) for r in rows]
 
 
 @router.get("/resumes/{resume_id}", response_model=ResumeResponse)
-def get_resume(resume_id: str, db: Session = Depends(get_db)):
+def get_resume(
+    resume_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     row = db.query(Resume).filter(Resume.id == resume_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Resume not found")
+    if row.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to access another user's resume.")
     return _to_resume_response(row)
 
 
 @router.post("/resumes/tailor")
-def tailor_resume_for_job(req: TailorResumeRequest, db: Session = Depends(get_db)):
+def tailor_resume_for_job(
+    req: TailorResumeRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     resume = (
         db.query(Resume).filter(Resume.id == req.resume_id).first()
         if req.resume_id
-        else db.query(Resume).order_by(Resume.created_at.desc()).first()
+        else db.query(Resume).filter(Resume.student_id == current_student.id).order_by(Resume.created_at.desc()).first()
     )
     if not resume:
         raise HTTPException(status_code=404, detail="Upload or load a resume first.")
+    if resume.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to tailor another user's resume.")
 
     job = db.query(Job).filter(Job.id == req.job_id).first() if req.job_id else None
     job_title = (req.job_title or (job.title if job else "")).strip() or "Software / AI Engineer Intern"
@@ -308,7 +500,10 @@ def tailor_resume_for_job(req: TailorResumeRequest, db: Session = Depends(get_db
 
 
 @router.post("/resumes/tailor/export")
-def export_tailored_ats_resume(req: TailorResumeExportRequest):
+def export_tailored_ats_resume(
+    req: TailorResumeExportRequest,
+    current_student: Student = Depends(get_current_student),
+):
     name_slug = re.sub(r"[^a-z0-9]+", "_", (req.tailored_resume.get("full_name") or "ats_resume").lower()).strip("_") or "ats_resume"
     if req.format == "pdf":
         data = build_tailored_ats_pdf_bytes(req.tailored_resume)
@@ -327,7 +522,14 @@ def export_tailored_ats_resume(req: TailorResumeExportRequest):
 
 # ── Phase 2: Autonomous Job Discovery & Verification ──────────────────────────
 @router.post("/jobs/discover", response_model=JobDiscoverResponse)
-def discover_jobs(req: JobDiscoverRequest, db: Session = Depends(get_db)):
+def discover_jobs(
+    req: JobDiscoverRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    allowed, _ = check_rate_limit(f"discover_jobs:{current_student.id}", max_calls=15, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Rate limit exceeded for live job discovery. Wait 60s and retry.")
     orchestrator = CentralOrchestrator(db)
     result = orchestrator.discover_and_verify_jobs(
         cities=req.cities,
@@ -354,7 +556,15 @@ def discover_jobs(req: JobDiscoverRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/jobs/verify/{job_id}", response_model=JobRead)
-def verify_job(job_id: str, check_live_url: bool = True, db: Session = Depends(get_db)):
+def verify_job(
+    job_id: str,
+    check_live_url: bool = True,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    allowed, _ = check_rate_limit(f"verify:{current_student.id}", max_calls=15, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many verification requests. Please wait a minute.")
     orchestrator = CentralOrchestrator(db)
     try:
         job = orchestrator.verify_existing_job(job_id, check_live_url=check_live_url)
@@ -364,9 +574,17 @@ def verify_job(job_id: str, check_live_url: bool = True, db: Session = Depends(g
 
 
 @router.post("/jobs/verify-payload")
-def verify_job_payload(req: JobVerifyPayloadRequest):
+def verify_job_payload(
+    req: JobVerifyPayloadRequest,
+    current_student: Student = Depends(get_current_student),
+):
+    allowed, _ = check_rate_limit(f"verify:{current_student.id}", max_calls=15, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many verification requests. Please wait a minute.")
+    payload = req.model_dump()
+    payload["_strict_host_allowlist"] = True
     agent = VerificationAgent()
-    res = agent.run_with_retry(job_payload=req.model_dump(), check_live_url=req.check_live_url)
+    res = agent.run_with_retry(job_payload=payload, check_live_url=req.check_live_url)
     return res.data
 
 
@@ -425,11 +643,28 @@ def get_job_detail(job_id: str, db: Session = Depends(get_db)):
 
 # ── Phase 3: AI Job Matching Engine ───────────────────────────────────────────
 @router.post("/matches/compute", response_model=List[JobMatchRead])
-def compute_matches(req: ComputeMatchesRequest, db: Session = Depends(get_db)):
+def compute_matches(
+    req: ComputeMatchesRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    target_resume_id = req.resume_id
+    if target_resume_id:
+        r_obj = db.query(Resume).filter(Resume.id == target_resume_id).first()
+        if not r_obj:
+            raise HTTPException(status_code=404, detail=f"Resume {target_resume_id} not found")
+        if r_obj.student_id != current_student.id:
+            raise HTTPException(status_code=403, detail="Not authorized to compute matches for another user's resume.")
+    else:
+        r_obj = db.query(Resume).filter(Resume.student_id == current_student.id).order_by(Resume.created_at.desc()).first()
+        if not r_obj:
+            raise HTTPException(status_code=404, detail="Upload or load a resume first.")
+        target_resume_id = r_obj.id
+
     orchestrator = CentralOrchestrator(db)
     try:
         matches = orchestrator.compute_matches(
-            resume_id=req.resume_id,
+            resume_id=target_resume_id,
             custom_weights=req.weights.model_dump() if req.weights else None,
             include_unverified=req.include_unverified,
         )
@@ -462,9 +697,18 @@ def compute_matches(req: ComputeMatchesRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/matches", response_model=List[JobMatchRead])
-def list_matches(resume_id: Optional[str] = None, db: Session = Depends(get_db)):
-    q = db.query(JobMatch)
+def list_matches(
+    resume_id: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    own_resume_ids = [r.id for r in db.query(Resume).filter(Resume.student_id == current_student.id).all()]
+    if not own_resume_ids:
+        return []
+    q = db.query(JobMatch).filter(JobMatch.resume_id.in_(own_resume_ids))
     if resume_id:
+        if resume_id not in own_resume_ids:
+            raise HTTPException(status_code=403, detail="Not authorized to view matches for another user's resume.")
         q = q.filter(JobMatch.resume_id == resume_id)
     matches = q.order_by(JobMatch.total_score.desc()).all()
     jobs_by_id = {j.id: _to_job_read(j) for j in db.query(Job).all()}
@@ -494,7 +738,18 @@ def list_matches(resume_id: Optional[str] = None, db: Session = Depends(get_db))
 
 # ── Phase 4: Startup Intelligence & Referral Network ──────────────────────────
 @router.post("/startups/discover", response_model=List[StartupRead])
-def discover_startups(req: StartupDiscoverRequest, db: Session = Depends(get_db)):
+def discover_startups(
+    req: StartupDiscoverRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    allowed, _ = check_rate_limit(f"discover_startups:{current_student.id}", max_calls=15, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Rate limit exceeded for live startup discovery.")
+    if req.resume_id:
+        own_r = db.query(Resume).filter(Resume.id == req.resume_id).first()
+        if own_r and own_r.student_id != current_student.id:
+            raise HTTPException(status_code=403, detail="Forbidden resume access.")
     orchestrator = CentralOrchestrator(db)
     return orchestrator.discover_startups(
         cities=req.cities,
@@ -584,15 +839,23 @@ def _to_referral_match_read(m: ReferralMatch, c: LinkedInConnection) -> Referral
 async def import_linkedin_csv(
     file: UploadFile = File(...),
     student_id: Optional[str] = Form(default=None),
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
+    if student_id and student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to import contacts for another user.")
     content = await file.read()
+    try:
+        validate_upload_bytes(content, MAX_UPLOAD_BYTES)
+    except ValueError as exc:
+        code = 413 if "security limit" in str(exc).lower() else 400
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
     orchestrator = CentralOrchestrator(db)
     try:
-        matches = orchestrator.import_and_match_referrals(content, student_id=student_id)
+        matches = orchestrator.import_and_match_referrals(content, student_id=current_student.id)
     except KeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    conns_by_id = {c.id: c for c in db.query(LinkedInConnection).all()}
+    conns_by_id = {c.id: c for c in db.query(LinkedInConnection).filter(LinkedInConnection.student_id == current_student.id).all()}
     return [
         _to_referral_match_read(m, conns_by_id[m.connection_id])
         for m in matches
@@ -601,14 +864,17 @@ async def import_linkedin_csv(
 
 
 @router.post("/referrals/seed-demo", response_model=List[ReferralMatchRead])
-def seed_demo_referrals(db: Session = Depends(get_db)):
+def seed_demo_referrals(
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     sample_csv = Path(DATA_DIR / "sample_linkedin_connections.csv").read_bytes()
     orchestrator = CentralOrchestrator(db)
     try:
-        matches = orchestrator.import_and_match_referrals(sample_csv)
+        matches = orchestrator.import_and_match_referrals(sample_csv, student_id=current_student.id)
     except KeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    conns_by_id = {c.id: c for c in db.query(LinkedInConnection).all()}
+    conns_by_id = {c.id: c for c in db.query(LinkedInConnection).filter(LinkedInConnection.student_id == current_student.id).all()}
     return [
         _to_referral_match_read(m, conns_by_id[m.connection_id])
         for m in matches
@@ -616,31 +882,35 @@ def seed_demo_referrals(db: Session = Depends(get_db)):
     ]
 
 
-@router.post("/linkedin/import-local")
-def removed_local_linkedin_import(db: Session = Depends(get_db)):
-    if not DEFAULT_EXPORT_PATH.exists():
-        raise HTTPException(status_code=404, detail=f"LinkedIn export folder not found at {DEFAULT_EXPORT_PATH}")
-    orchestrator = CentralOrchestrator(db)
-    return orchestrator.import_linkedin_export_bundle(DEFAULT_EXPORT_PATH)
-
-
 @router.post("/linkedin/import-zip")
-async def import_uploaded_linkedin_zip(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def import_uploaded_linkedin_zip(
+    file: UploadFile = File(...),
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     if not (file.filename or "").lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="Upload a .zip LinkedIn Data Export archive.")
     content = await file.read()
+    try:
+        validate_safe_zip_bytes(content)
+    except ValueError as exc:
+        code = 413 if "security limit" in str(exc).lower() else 400
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
     orchestrator = CentralOrchestrator(db)
-    return orchestrator.import_linkedin_export_bundle(content)
+    return orchestrator.import_linkedin_export_bundle(content, student_id=current_student.id)
 
 
 @router.get("/referrals/summary")
-def referral_network_summary(student_id: Optional[str] = None, db: Session = Depends(get_db)):
+def referral_network_summary(
+    student_id: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     from collections import Counter
 
-    conns_q = db.query(LinkedInConnection)
-    if student_id:
-        conns_q = conns_q.filter(LinkedInConnection.student_id == student_id)
-    conns = conns_q.all()
+    if student_id and student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to view another user's referral summary.")
+    conns = db.query(LinkedInConnection).filter(LinkedInConnection.student_id == current_student.id).all()
 
     jobs = db.query(Job).all()
     job_counts_by_key: Counter[str] = Counter()
@@ -691,17 +961,18 @@ def list_referrals(
     company: Optional[str] = None,
     only_matched_jobs: bool = False,
     limit: int = Query(150, ge=1, le=2000),
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    mq = db.query(ReferralMatch)
-    if student_id:
-        mq = mq.filter(ReferralMatch.student_id == student_id)
+    if student_id and student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to list another user's referrals.")
+    mq = db.query(ReferralMatch).filter(ReferralMatch.student_id == current_student.id)
     if company:
         mq = mq.filter(ReferralMatch.company_name.ilike(f"%{company}%"))
     if only_matched_jobs:
         mq = mq.filter(ReferralMatch.job_id.isnot(None))
     matches = mq.order_by(ReferralMatch.relevance_score.desc()).all()
-    conns_by_id = {c.id: c for c in db.query(LinkedInConnection).all()}
+    conns_by_id = {c.id: c for c in db.query(LinkedInConnection).filter(LinkedInConnection.student_id == current_student.id).all()}
 
     results: List[ReferralMatchRead] = []
     q_low = q.strip().lower() if q else ""
@@ -720,7 +991,11 @@ def list_referrals(
 
 
 @router.post("/referrals/find-by-link")
-def find_referrals_by_job_link(req: ReferralLinkSearchRequest, db: Session = Depends(get_db)):
+def find_referrals_by_job_link(
+    req: ReferralLinkSearchRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     url_ctx = extract_job_context_from_url(req.job_url)
     li_id = url_ctx.get("linkedin_job_id")
     matched_job: Optional[Job] = None
@@ -770,9 +1045,7 @@ def find_referrals_by_job_link(req: ReferralLinkSearchRequest, db: Session = Dep
                 startup_hint = st
                 break
 
-    conns_q = db.query(LinkedInConnection)
-    if not req.include_shared_network and req.student_id:
-        conns_q = conns_q.filter(LinkedInConnection.student_id == req.student_id)
+    conns_q = db.query(LinkedInConnection).filter(LinkedInConnection.student_id == current_student.id)
     all_conns = conns_q.all()
 
     scored_people = []
@@ -789,7 +1062,7 @@ def find_referrals_by_job_link(req: ReferralLinkSearchRequest, db: Session = Dep
             continue
         seen_profiles.add(dedup_k)
 
-        is_own = bool(req.student_id and c.student_id == req.student_id)
+        is_own = c.student_id == current_student.id
         likelihood, why = score_referral_willingness(c.category, c.position, resolved_role, is_own)
         scored_people.append(
             {
@@ -837,26 +1110,57 @@ def find_referrals_by_job_link(req: ReferralLinkSearchRequest, db: Session = Dep
 
 # ── Phase 5: Outreach Copilot & Application Tracker ───────────────────────────
 @router.post("/outreach/draft", response_model=OutreachDraftRead, status_code=status.HTTP_201_CREATED)
-def generate_outreach_draft(req: OutreachGenerateRequest, db: Session = Depends(get_db)):
+def generate_outreach_draft(
+    req: OutreachGenerateRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    target_rid = req.resume_id
+    if target_rid:
+        r_obj = db.query(Resume).filter(Resume.id == target_rid).first()
+        if not r_obj:
+            raise HTTPException(status_code=404, detail=f"Resume {target_rid} not found")
+        if r_obj.student_id != current_student.id:
+            raise HTTPException(status_code=403, detail="Not authorized to draft using another user's resume.")
+    else:
+        r_obj = db.query(Resume).filter(Resume.student_id == current_student.id).order_by(Resume.created_at.desc()).first()
+        if not r_obj:
+            raise HTTPException(status_code=404, detail="Upload or load a resume first.")
+        target_rid = r_obj.id
+
+    payload = req.model_dump()
+    payload["resume_id"] = target_rid
     orchestrator = CentralOrchestrator(db)
     try:
-        draft = orchestrator.create_outreach_draft(**req.model_dump())
+        draft = orchestrator.create_outreach_draft(**payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return OutreachDraftRead.model_validate(draft, from_attributes=True)
 
 
 @router.get("/outreach", response_model=List[OutreachDraftRead])
-def list_outreach_drafts(db: Session = Depends(get_db)):
-    rows = db.query(OutreachDraft).order_by(OutreachDraft.created_at.desc()).all()
+def list_outreach_drafts(current_student: Student = Depends(get_current_student), db: Session = Depends(get_db)):
+    rows = (
+        db.query(OutreachDraft)
+        .filter(OutreachDraft.student_id == current_student.id)
+        .order_by(OutreachDraft.created_at.desc())
+        .all()
+    )
     return [OutreachDraftRead.model_validate(r, from_attributes=True) for r in rows]
 
 
 @router.patch("/outreach/{draft_id}", response_model=OutreachDraftRead)
-def update_outreach_draft(draft_id: str, req: OutreachDraftUpdateRequest, db: Session = Depends(get_db)):
+def update_outreach_draft(
+    draft_id: str,
+    req: OutreachDraftUpdateRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     draft = db.query(OutreachDraft).filter(OutreachDraft.id == draft_id).first()
     if not draft:
         raise HTTPException(status_code=404, detail="Draft not found")
+    if draft.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to modify another user's draft.")
     for k, v in req.model_dump(exclude_unset=True).items():
         setattr(draft, k, v)
     db.commit()
@@ -865,44 +1169,49 @@ def update_outreach_draft(draft_id: str, req: OutreachDraftUpdateRequest, db: Se
 
 
 @router.post("/outreach/{draft_id}/approve", response_model=OutreachDraftRead)
-def approve_outreach_draft(draft_id: str, db: Session = Depends(get_db)):
+def approve_outreach_draft(
+    draft_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     draft = db.query(OutreachDraft).filter(OutreachDraft.id == draft_id).first()
     if not draft:
         raise HTTPException(status_code=404, detail="Draft not found")
+    if draft.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to approve another user's draft.")
     draft.approval_status = "approved"
     draft.approved_at = datetime.now(timezone.utc)
-    self_commit = db.commit
-    self_commit()
+    db.commit()
     db.refresh(draft)
     return OutreachDraftRead.model_validate(draft, from_attributes=True)
 
 
 @router.post("/outreach/{draft_id}/reject", response_model=OutreachDraftRead)
-def reject_outreach_draft(draft_id: str, db: Session = Depends(get_db)):
+def reject_outreach_draft(
+    draft_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     draft = db.query(OutreachDraft).filter(OutreachDraft.id == draft_id).first()
     if not draft:
         raise HTTPException(status_code=404, detail="Draft not found")
+    if draft.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to reject another user's draft.")
     draft.approval_status = "rejected"
     db.commit()
     db.refresh(draft)
     return OutreachDraftRead.model_validate(draft, from_attributes=True)
 
 
-def _resolve_active_student_id(db: Session, student_id: Optional[str]) -> str:
-    if student_id:
-        return student_id
-    latest_res = db.query(Resume).order_by(Resume.created_at.desc()).first()
-    if latest_res:
-        return latest_res.student_id
-    s = db.query(Student).first()
-    if not s:
-        raise HTTPException(status_code=400, detail="Create or load a student profile first")
-    return s.id
-
-
 @router.post("/applications", response_model=ApplicationRead, status_code=status.HTTP_201_CREATED)
-def create_application(req: ApplicationCreateRequest, db: Session = Depends(get_db)):
-    student_id = _resolve_active_student_id(db, req.student_id)
+def create_application(
+    req: ApplicationCreateRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    if req.student_id and req.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to log applications for another student.")
+    student_id = current_student.id
 
     job = db.query(Job).filter(Job.id == req.job_id).first() if req.job_id else None
     app_url = (req.application_url or (job.application_url if job else "")).strip() or None
@@ -984,11 +1293,19 @@ def create_application(req: ApplicationCreateRequest, db: Session = Depends(get_
 
 
 @router.get("/applications", response_model=List[ApplicationRead])
-def list_applications(student_id: Optional[str] = None, db: Session = Depends(get_db)):
-    q = db.query(Application)
-    if student_id:
-        q = q.filter(Application.student_id == student_id)
-    rows = q.order_by(Application.updated_at.desc()).all()
+def list_applications(
+    student_id: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    if student_id and student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to read another user's applications.")
+    rows = (
+        db.query(Application)
+        .filter(Application.student_id == current_student.id)
+        .order_by(Application.updated_at.desc())
+        .all()
+    )
     items = [_to_application_read(a) for a in rows]
     # Surface due reminders and recently active applications first
     items.sort(key=lambda a: (0 if a.follow_up_due else 1, -(a.updated_at.timestamp() if a.updated_at else 0)))
@@ -996,11 +1313,14 @@ def list_applications(student_id: Optional[str] = None, db: Session = Depends(ge
 
 
 @router.get("/applications/summary")
-def application_summary(student_id: Optional[str] = None, db: Session = Depends(get_db)):
-    q = db.query(Application)
-    if student_id:
-        q = q.filter(Application.student_id == student_id)
-    rows = q.all()
+def application_summary(
+    student_id: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    if student_id and student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to read another user's application summary.")
+    rows = db.query(Application).filter(Application.student_id == current_student.id).all()
     agent = ApplicationTrackingAgent()
     res = agent.run_with_retry(
         applications=[
@@ -1018,10 +1338,17 @@ def application_summary(student_id: Optional[str] = None, db: Session = Depends(
 
 
 @router.patch("/applications/{app_id}", response_model=ApplicationRead)
-def update_application(app_id: str, req: ApplicationUpdateRequest, db: Session = Depends(get_db)):
+def update_application(
+    app_id: str,
+    req: ApplicationUpdateRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     row = db.query(Application).filter(Application.id == app_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Application not found")
+    if row.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to modify another user's application.")
     updates = req.model_dump(exclude_unset=True)
     today_iso = date.today().isoformat()
     for k, v in updates.items():
@@ -1059,7 +1386,7 @@ STAGE_ORDER = {
 
 
 @router.get("/applications/email-sync/status")
-def email_sync_status():
+def email_sync_status(current_student: Student = Depends(get_current_student)):
     return {
         "imap_configured": bool(settings.imap_email and settings.imap_app_password),
         "imap_host": settings.imap_host,
@@ -1068,8 +1395,14 @@ def email_sync_status():
 
 
 @router.post("/applications/sync-email")
-def sync_applications_from_email(req: EmailSyncRequest, db: Session = Depends(get_db)):
-    student_id = _resolve_active_student_id(db, req.student_id)
+def sync_applications_from_email(
+    req: EmailSyncRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    if req.student_id and req.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to sync applications for another student.")
+    student_id = current_student.id
     if req.mode == "imap":
         if not (settings.imap_email and settings.imap_app_password):
             raise HTTPException(
@@ -1187,8 +1520,15 @@ def sync_applications_from_email(req: EmailSyncRequest, db: Session = Depends(ge
 
 # ── Phase 6: IIITDM Jabalpur Community Mode & Automation Workflow ─────────────
 @router.patch("/students/{student_id}/privacy")
-def update_student_privacy(student_id: str, req: StudentPrivacyUpdate, db: Session = Depends(get_db)):
-    st = db.query(Student).filter(Student.id == student_id).first()
+def update_student_privacy(
+    student_id: str,
+    req: StudentPrivacyUpdate,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    if student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to alter another student's consent or privacy settings.")
+    st = db.query(Student).filter(Student.id == current_student.id).first()
     if not st:
         raise HTTPException(status_code=404, detail="Student not found")
     st.opt_in_community_share = req.opt_in_community_share
@@ -1201,10 +1541,14 @@ def update_student_privacy(student_id: str, req: StudentPrivacyUpdate, db: Sessi
 
 
 @router.post("/community/posts", response_model=CommunityPostRead, status_code=status.HTTP_201_CREATED)
-def create_community_post(req: CommunityPostCreate, db: Session = Depends(get_db)):
-    st = db.query(Student).filter(Student.id == req.student_id).first() if req.student_id else db.query(Student).first()
-    if not st:
-        raise HTTPException(status_code=400, detail="Create or load a student profile first")
+def create_community_post(
+    req: CommunityPostCreate,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    if req.student_id and req.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Cannot post on behalf of another student.")
+    st = current_student
 
     # Never expose private email/phone; only expose name if explicitly opted in
     alias = f"{st.full_name} ({st.branch or 'IIITDMJ'})" if st.opt_in_community_share else "IIITDMJ Student (Anonymous)"
@@ -1243,7 +1587,11 @@ def list_community_posts(db: Session = Depends(get_db)):
 
 
 @router.post("/community/posts/{post_id}/upvote", response_model=CommunityPostRead)
-def upvote_community_post(post_id: str, db: Session = Depends(get_db)):
+def upvote_community_post(
+    post_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
     post = db.query(CommunityPost).filter(CommunityPost.id == post_id).first()
     if not post:
         raise HTTPException(status_code=404, detail="Community post not found")
@@ -1254,12 +1602,16 @@ def upvote_community_post(post_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/community/analytics")
-def community_analytics(db: Session = Depends(get_db)):
-    """Anonymous aggregate analytics across IIITDMJ cohorts — never exposes private resumes/PII."""
-    total_students = db.query(Student).count()
+def community_analytics(
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """College-scoped aggregate analytics — exposes opted-in peers ONLY from the caller's own college."""
+    college_name = (current_student.college or "PDPM IIITDM Jabalpur").strip()
+    total_students = db.query(Student).filter(Student.college == college_name).count()
     opted_in_peers = (
         db.query(Student)
-        .filter(Student.opt_in_community_share.is_(True))
+        .filter(Student.college == college_name, Student.opt_in_community_share.is_(True))
         .all()
     )
     jobs = db.query(Job).all()
@@ -1269,6 +1621,7 @@ def community_analytics(db: Session = Depends(get_db)):
         by_city[j.location] = by_city.get(j.location, 0) + 1
         by_status[j.verification_status] = by_status.get(j.verification_status, 0) + 1
     return {
+        "college": college_name,
         "total_registered_profiles": total_students,
         "opted_in_shared_peers": [
             {
@@ -1282,17 +1635,30 @@ def community_analytics(db: Session = Depends(get_db)):
         ],
         "opportunities_by_city": by_city,
         "opportunities_by_verification": by_status,
-        "total_applications_tracked": db.query(Application).count(),
+        "total_applications_tracked": db.query(Application).filter(Application.student_id == current_student.id).count(),
         "total_community_shares": db.query(CommunityPost).count(),
     }
 
 
 @router.post("/workflow/run")
-def run_full_workflow(req: AutomationWorkflowRequest, db: Session = Depends(get_db)):
+def run_full_workflow(
+    req: AutomationWorkflowRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    target_rid = req.resume_id
+    if target_rid:
+        r_obj = db.query(Resume).filter(Resume.id == target_rid).first()
+        if r_obj and r_obj.student_id != current_student.id:
+            raise HTTPException(status_code=403, detail="Not authorized to run workflow for another student's resume.")
+    else:
+        r_obj = db.query(Resume).filter(Resume.student_id == current_student.id).order_by(Resume.created_at.desc()).first()
+        target_rid = r_obj.id if r_obj else None
+
     orchestrator = CentralOrchestrator(db)
     try:
         return orchestrator.run_full_automation_workflow(
-            resume_id=req.resume_id,
+            resume_id=target_rid,
             cities=req.cities,
             include_live_web=req.include_live_web,
             generate_top_drafts=req.generate_top_drafts,
@@ -1322,16 +1688,18 @@ class AgentRunPipelineRequest(BaseModel):
 
 
 @router.get("/agent/manifest")
-def get_agent_manifest(_: None = Depends(_verify_optional_api_key)):
+def get_agent_manifest():
     """Machine-readable tool manifest for external AI agents (Claude, GPT, LangChain, Antigravity, MCP)."""
     return {
         "name": "CampusHire AI",
         "version": "1.0.0",
         "description": "Agent-ready internship, startup & job discovery, verification, referral finder, and Jake's-Resume ATS tailoring API.",
         "auth": {
-            "type": "api_key_header" if settings.campushire_api_key else "none",
-            "header": "X-API-Key",
-            "required": bool(settings.campushire_api_key),
+            "type": "bearer_jwt",
+            "header": "Authorization: Bearer <access_token>",
+            "required": True,
+            "login_endpoint": "/api/v1/auth/login",
+            "register_endpoint": "/api/v1/auth/register",
         },
         "discovery_endpoints": {
             "openapi": "/openapi.json",
@@ -1383,8 +1751,8 @@ def get_agent_manifest(_: None = Depends(_verify_optional_api_key)):
 @router.post("/agent/run")
 def run_agent_api_pipeline(
     req: AgentRunPipelineRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
-    _: None = Depends(_verify_optional_api_key),
 ):
     """Single-call agent endpoint returning matched jobs, referrers, tailored ATS resume, and outreach draft."""
     orchestrator = CentralOrchestrator(db)
@@ -1394,30 +1762,22 @@ def run_agent_api_pipeline(
         resume = db.query(Resume).filter(Resume.id == req.resume_id).first()
         if not resume:
             raise HTTPException(status_code=404, detail=f"Resume '{req.resume_id}' not found")
+        if resume.student_id != current_student.id:
+            raise HTTPException(status_code=403, detail="Not authorized to run pipeline on another user's resume.")
     elif req.resume_text and len(req.resume_text.strip()) >= 40:
         from app.agents.resume_parser import ResumeParserAgent
 
         parsed_res = ResumeParserAgent()._execute(
             raw_text=req.resume_text.strip(),
             filename="agent_input.txt",
-            override_name=req.student_name,
+            override_name=req.student_name or current_student.full_name,
         )
         prof = parsed_res.data["structured_profile"]
         if req.student_name and not prof.get("full_name"):
             prof["full_name"] = req.student_name
-        student = Student(
-            full_name=prof.get("full_name") or req.student_name or "Agent Candidate",
-            email=prof.get("email"),
-            college=prof.get("institution") or "PDPM IIITDM Jabalpur",
-            branch=prof.get("branch") or "CSE",
-            graduation_year=prof.get("graduation_year") or 2027,
-            preferred_locations=req.cities,
-        )
-        db.add(student)
-        db.flush()
         embedder = get_embedding_provider()
         resume = Resume(
-            student_id=student.id,
+            student_id=current_student.id,
             filename="agent_input.txt",
             file_type="txt",
             raw_text=req.resume_text.strip(),
@@ -1430,7 +1790,12 @@ def run_agent_api_pipeline(
         db.commit()
         db.refresh(resume)
     else:
-        resume = db.query(Resume).order_by(Resume.created_at.desc()).first()
+        resume = (
+            db.query(Resume)
+            .filter(Resume.student_id == current_student.id)
+            .order_by(Resume.created_at.desc())
+            .first()
+        )
         if not resume:
             raise HTTPException(status_code=400, detail="Provide resume_id or resume_text (min 40 chars), or upload a resume first.")
 
@@ -1498,11 +1863,11 @@ def run_agent_api_pipeline(
             target_jd = j_obj.description_text
             target_skills = j_obj.required_skills or []
 
-    # Warm referrals for target company
+    # Warm referrals strictly from current user's uploaded connections
     referrals_out: Dict[str, Any] = {"company": target_comp, "matches": [], "linkedin_search_links": []}
     if target_comp:
         norm_key = normalize_company_key(target_comp)
-        conns = db.query(LinkedInConnection).all()
+        conns = db.query(LinkedInConnection).filter(LinkedInConnection.student_id == current_student.id).all()
         matched_conns = [
             c
             for c in conns
@@ -1575,15 +1940,20 @@ def run_agent_api_pipeline(
 
 
 @router.get("/privacy/status")
-def get_privacy_security_status(db: Session = Depends(get_db)):
-    """Report server encryption-at-rest posture, zero-AI-training policy, and ephemeral client cache spec."""
-    from app.core.security import ZERO_AI_TRAINING_POLICY
-
-    resumes_total = db.query(Resume).count()
-    raw_rows = db.execute(text("SELECT raw_text FROM resumes")).fetchall()
+def get_privacy_security_status(
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Report authenticated user's encryption-at-rest posture, DPDP consent, and zero-AI-training policy."""
+    own_resumes = db.query(Resume).filter(Resume.student_id == current_student.id).all()
+    resumes_total = len(own_resumes)
+    raw_rows = db.execute(
+        text("SELECT raw_text FROM resumes WHERE student_id = :sid"),
+        {"sid": current_student.id},
+    ).fetchall()
     resumes_encrypted = sum(1 for row in raw_rows if isinstance(row[0], str) and row[0].startswith("enc:v1:"))
-    drafts_total = db.query(OutreachDraft).count()
-    apps_total = db.query(Application).count()
+    drafts_total = db.query(OutreachDraft).filter(OutreachDraft.student_id == current_student.id).count()
+    apps_total = db.query(Application).filter(Application.student_id == current_student.id).count()
 
     return {
         "encryption_at_rest": {
@@ -1602,8 +1972,13 @@ def get_privacy_security_status(db: Session = Depends(get_db)):
         },
         "storage_architecture": {
             "client_browser": "Ephemeral sessionStorage only with 30-min TTL (auto-clears on tab close or manual purge)",
-            "server_cloud_db": "Encrypted SQLAlchemy storage (PostgreSQL in production / local encrypted SQLite in dev)",
-            "user_data_ownership": "Private per student_id; never sold, shared across tenants, or used for model training",
+            "server_cloud_db": "Encrypted SQLAlchemy storage isolated per authenticated student_id",
+            "user_data_ownership": "Private per authenticated user; never sold, shared across tenants, or used for model training",
+        },
+        "dpdp_consent": {
+            "consent_given": bool(current_student.dpdp_consent_given),
+            "consent_at": current_student.dpdp_consent_at.isoformat() if current_student.dpdp_consent_at else None,
+            "owner_student_id": current_student.id,
         },
         "ai_training_policy": ZERO_AI_TRAINING_POLICY,
         "vault_counts": {
@@ -1615,24 +1990,27 @@ def get_privacy_security_status(db: Session = Depends(get_db)):
 
 
 @router.post("/privacy/encrypt-vault")
-def encrypt_legacy_vault_records(db: Session = Depends(get_db), _: None = Depends(_verify_optional_api_key)):
-    """Re-bind all user records so any legacy unencrypted rows are encrypted at rest immediately."""
+def encrypt_legacy_vault_records(
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Re-bind the authenticated user's records so any legacy rows are encrypted at rest immediately."""
     re_encrypted = {"resumes": 0, "outreach_drafts": 0, "applications": 0, "linkedin_connections": 0}
-    for r in db.query(Resume).all():
+    for r in db.query(Resume).filter(Resume.student_id == current_student.id).all():
         r.raw_text = str(r.raw_text or "")
         r.structured_profile = dict(r.structured_profile or {})
         flag_modified(r, "raw_text")
         flag_modified(r, "structured_profile")
         re_encrypted["resumes"] += 1
-    for d in db.query(OutreachDraft).all():
+    for d in db.query(OutreachDraft).filter(OutreachDraft.student_id == current_student.id).all():
         d.body = str(d.body or "")
         flag_modified(d, "body")
         re_encrypted["outreach_drafts"] += 1
-    for a in db.query(Application).all():
+    for a in db.query(Application).filter(Application.student_id == current_student.id).all():
         a.notes = str(a.notes or "")
         flag_modified(a, "notes")
         re_encrypted["applications"] += 1
-    for c in db.query(LinkedInConnection).all():
+    for c in db.query(LinkedInConnection).filter(LinkedInConnection.student_id == current_student.id).all():
         if c.email:
             c.email = str(c.email)
             flag_modified(c, "email")
@@ -1643,21 +2021,16 @@ def encrypt_legacy_vault_records(db: Session = Depends(get_db), _: None = Depend
 
 @router.get("/privacy/export-vault")
 def export_user_privacy_vault(
-    student_id: Optional[str] = Query(default=None),
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
-    _: None = Depends(_verify_optional_api_key),
 ):
-    """Export user's own private records (decrypted in-flight over TLS) for portability."""
-    resumes_q = db.query(Resume)
-    apps_q = db.query(Application)
-    drafts_q = db.query(OutreachDraft)
-    if student_id:
-        resumes_q = resumes_q.filter(Resume.student_id == student_id)
-        apps_q = apps_q.filter(Application.student_id == student_id)
-        drafts_q = drafts_q.filter(OutreachDraft.student_id == student_id)
+    """Export ONLY the authenticated user's own private records (owner-only)."""
+    resumes_q = db.query(Resume).filter(Resume.student_id == current_student.id)
+    apps_q = db.query(Application).filter(Application.student_id == current_student.id)
+    drafts_q = db.query(OutreachDraft).filter(OutreachDraft.student_id == current_student.id)
     return {
         "exported_at": datetime.now(timezone.utc).isoformat(),
-        "student_id": student_id or "all_local_vault",
+        "student_id": current_student.id,
         "resumes": [
             {"id": r.id, "filename": r.filename, "structured_profile": r.structured_profile}
             for r in resumes_q.all()
@@ -1689,20 +2062,29 @@ def export_user_privacy_vault(
 
 @router.delete("/privacy/purge")
 def purge_user_privacy_vault(
-    student_id: str = Query(..., description="Student ID whose private vault records should be permanently deleted."),
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
-    _: None = Depends(_verify_optional_api_key),
 ):
-    """Permanently delete a specific user's resumes, drafts, referrals, and tracked applications."""
-    r_del = db.query(Resume).filter(Resume.student_id == student_id).delete()
-    a_del = db.query(Application).filter(Application.student_id == student_id).delete()
-    d_del = db.query(OutreachDraft).filter(OutreachDraft.student_id == student_id).delete()
-    c_del = db.query(LinkedInConnection).filter(LinkedInConnection.student_id == student_id).delete()
+    """DPDP Erasure: Permanently delete ONLY the signed-in owner's resumes, drafts, referrals, applications, and account."""
+    sid = current_student.id
+    r_del = db.query(Resume).filter(Resume.student_id == sid).delete()
+    a_del = db.query(Application).filter(Application.student_id == sid).delete()
+    d_del = db.query(OutreachDraft).filter(OutreachDraft.student_id == sid).delete()
+    c_del = db.query(LinkedInConnection).filter(LinkedInConnection.student_id == sid).delete()
+    p_del = db.query(CommunityPost).filter(CommunityPost.student_id == sid).delete()
+    st_del = db.query(Student).filter(Student.id == sid).delete()
     db.commit()
     return {
         "status": "purged",
-        "student_id": student_id,
-        "deleted": {"resumes": r_del, "applications": a_del, "outreach_drafts": d_del, "connections": c_del},
+        "student_id": sid,
+        "deleted": {
+            "student_account": st_del,
+            "resumes": r_del,
+            "applications": a_del,
+            "outreach_drafts": d_del,
+            "connections": c_del,
+            "community_posts": p_del,
+        },
     }
 
 
@@ -1717,8 +2099,8 @@ class InterviewPrepRequest(BaseModel):
 @router.post("/interview/prep")
 def generate_interview_prep(
     req: InterviewPrepRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
-    _: None = Depends(_verify_optional_api_key),
 ):
     """Generate project-defense questions & missing-skill prep strictly from real resume + JD context."""
     from app.agents.resume_tailor import _extract_jd_keywords
@@ -1726,10 +2108,12 @@ def generate_interview_prep(
     resume = (
         db.query(Resume).filter(Resume.id == req.resume_id).first()
         if req.resume_id
-        else db.query(Resume).order_by(Resume.created_at.desc()).first()
+        else db.query(Resume).filter(Resume.student_id == current_student.id).order_by(Resume.created_at.desc()).first()
     )
     if not resume:
         raise HTTPException(status_code=404, detail="No resume found for interview prep.")
+    if resume.student_id != current_student.id:
+        raise HTTPException(status_code=403, detail="Not authorized to generate interview prep for another user's resume.")
 
     job = db.query(Job).filter(Job.id == req.job_id).first() if req.job_id else None
     comp = (job.company_name if job else req.company_name) or "Target Company"

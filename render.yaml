@@ -20,8 +20,12 @@ services:
         sync: false
       - key: CAMPUSHIRE_API_KEY
         sync: false
+      - key: CAMPUSHIRE_ENCRYPTION_KEY
+        generateValue: true
+      - key: CAMPUSHIRE_JWT_SECRET
+        generateValue: true
       - key: CORS_ORIGINS
-        value: "*"
+        value: https://campushire-ai.vercel.app
       - key: DATABASE_URL
         fromDatabase:
           name: campushire-ai-db

@@ -12,7 +12,7 @@ Use this skill when an AI agent needs to run CampusHire AI workflows via HTTP.
 - **LLM Guide:** `GET /llms.txt`
 - **OpenAPI Spec:** `GET /openapi.json`
 - **Agent Tool Manifest:** `GET /api/v1/agent/manifest`
-- **Optional Auth:** Pass `X-API-Key: <CAMPUSHIRE_API_KEY>` if enabled on the server.
+- **Authentication:** Pass `Authorization: Bearer <token>` (obtained from `POST /api/v1/auth/register` with `dpdp_consent_given: true` or `POST /api/v1/auth/login`) and optional `X-API-Key: <CAMPUSHIRE_API_KEY>` when configured.
 
 ## 1. One-Call Autonomous Pipeline (`POST /api/v1/agent/run`)
 Pass `resume_id` (or raw `resume_text`) and optionally `job_url` / `company_name` / `job_title` / `job_description`:

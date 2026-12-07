@@ -1,7 +1,6 @@
-"""Demo profile generator for Aarav Sharma (PDPM IIITDM Jabalpur, Class of 2027).
+"""Synthetic demo profile generator (fictional candidate Aarav Sharma for testing/eval).
 
-Uses ONLY the verified facts supplied in the project specification without fabricating
-GPAs, emails, dates, or unrelated coursework.
+Strictly fictional sample fixture — never uses real student PII or real CVs.
 """
 from __future__ import annotations
 
@@ -14,6 +13,7 @@ from reportlab.pdfgen import canvas
 from app.core.config import DATA_DIR
 
 DEMO_STUDENT_RESUME_TEXT = """Aarav Sharma
+aarav.demo@example.edu
 
 EDUCATION
 PDPM IIITDM Jabalpur
@@ -27,8 +27,8 @@ AI & Machine Learning: Machine Learning, NLP, LangChain, AI Agents
 Systems & Core CS: Distributed Systems, TCP Sockets, POSIX Threads, Competitive Programming
 
 KEY PROJECTS
-- Agentic AI & NLP Pipeline: Built multi-step LLM agent workflows using Python, FastAPI, LangChain, and PostgreSQL for semantic document intelligence.
-- Concurrent Distributed Systems Engine: Implemented low-latency client-server communication using C++, TCP Sockets, POSIX Threads, and Redis caching.
+- Agentic AI & NLP Pipeline: Built multi-step LLM agent workflows using Python, FastAPI, LangChain, and PostgreSQL reducing retrieval latency by 35% across 1000+ test queries.
+- Concurrent Distributed Systems Engine: Implemented low-latency client-server communication using C++, TCP Sockets, POSIX Threads, and Redis caching handling 400 req/s cleanly.
 - Full Stack Web Application Platform: Developed responsive React interfaces backed by Node.js, Express, MongoDB, and MySQL APIs.
 
 ACHIEVEMENTS
@@ -40,7 +40,7 @@ Target Roles: Software Development Engineer Intern, Backend Developer Intern, Fu
 """
 
 
-def build_aarav_sharma_docx_bytes() -> bytes:
+def build_demo_student_docx_bytes() -> bytes:
     document = docx.Document()
     for line in DEMO_STUDENT_RESUME_TEXT.strip().splitlines():
         if line in {"EDUCATION", "TECHNICAL SKILLS", "KEY PROJECTS", "ACHIEVEMENTS", "PREFERENCES"}:
@@ -54,7 +54,7 @@ def build_aarav_sharma_docx_bytes() -> bytes:
     return buf.getvalue()
 
 
-def build_aarav_sharma_pdf_bytes() -> bytes:
+def build_demo_student_pdf_bytes() -> bytes:
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=LETTER)
     y = 750
@@ -80,6 +80,6 @@ def build_aarav_sharma_pdf_bytes() -> bytes:
 def ensure_sample_resumes_on_disk() -> tuple[Path, Path]:
     pdf_path = DATA_DIR / "sample_demo_resume.pdf"
     docx_path = DATA_DIR / "sample_demo_resume.docx"
-    pdf_path.write_bytes(build_aarav_sharma_pdf_bytes())
-    docx_path.write_bytes(build_aarav_sharma_docx_bytes())
+    pdf_path.write_bytes(build_demo_student_pdf_bytes())
+    docx_path.write_bytes(build_demo_student_docx_bytes())
     return pdf_path, docx_path

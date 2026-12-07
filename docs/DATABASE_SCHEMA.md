@@ -1,6 +1,6 @@
 # CampusHire AI — Database Schema
 
-Designed for **PostgreSQL 16 + pgvector** in Docker/Production, with automatic portable type compilation for **SQLite** in zero-config local development and CI tests.
+Designed for **PostgreSQL 16** in production (native `pgvector` SQL ANN index: **Planned**), with automatic portable compilation for **SQLite** in zero-config local development and CI tests. Current 384-d cosine similarity scoring runs in-process in Python (`core/llm.py`).
 
 ## Entity Relationship Overview
 
@@ -26,8 +26,12 @@ erDiagram
 | Column | Type | Notes |
 | :--- | :--- | :--- |
 | `id` | UUID / String(36) PK | Unique student ID |
-| `full_name` | String(200) | e.g., Aarav Sharma |
-| `email` | String(255) UNIQUE NULLABLE | Private; never exposed publicly |
+| `full_name` | String(200) | e.g., Aarav Sharma (synthetic demo fixture) |
+| `email` | String(255) UNIQUE NULLABLE | Private login identifier; never exposed publicly |
+| `password_hash` | String(255) | PBKDF2-SHA256 salted hash (`security.py`) |
+| `role` | String(40) | `student` or `placement_officer` |
+| `dpdp_consent_given` | Boolean DEFAULT False | Explicit DPDP Act 2023 processing consent |
+| `dpdp_consent_at` | DateTime(TZ) NULLABLE | UTC timestamp of consent confirmation |
 | `college` | String(255) | e.g., PDPM IIITDM Jabalpur |
 | `degree` | String(100) | e.g., B.Tech |
 | `branch` | String(120) | e.g., Computer Science and Engineering |
@@ -46,7 +50,7 @@ erDiagram
 | `file_type` | String(20) | `pdf`, `docx`, `txt` |
 | `raw_text` | Text | Extracted raw resume text |
 | `structured_profile` | JSON | Languages, frameworks, projects, certs, availability |
-| `embedding_vector` | Vector(384) / JSON | Semantic representation (`pgvector` in Postgres) |
+| `embedding_vector` | JSON | 384-d semantic representation (in-process cosine scoring; SQL `pgvector`: Planned) |
 | `parser_warnings` | JSON | Missing fields / low-confidence flags |
 | `created_at` | DateTime(TZ) | Parse timestamp |
 
@@ -92,7 +96,7 @@ erDiagram
 | `is_suspicious` | Boolean DEFAULT False | Payment request / fake recruiter flag |
 | `discovered_at` | DateTime(TZ) | First seen timestamp |
 | `last_verified_at` | DateTime(TZ) | Latest check timestamp |
-| `embedding_vector` | Vector(384) / JSON | Semantic representation |
+| `embedding_vector` | JSON | 384-d semantic representation (SQL `pgvector` index: Planned) |
 
 ### 5. `job_verifications` (Phase 2)
 Audit log of every verification run against a job (`job_id`, `status`, `http_status`, `checks_passed`, `fraud_flags`, `checked_url`, `verified_at`).

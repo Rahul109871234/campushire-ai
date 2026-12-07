@@ -1,7 +1,9 @@
 # CampusHire AI — System Architecture & Feature Overview
 
+> **Target Reader:** Backend/frontend contributors, college IT reviewers, and security evaluators.  
 > **Repository:** https://github.com/Rahul109871234/campushire-ai  
-> **Stack:** FastAPI (Python 3.13) · Next.js 15 / React 19 Installable PWA · SQLAlchemy (SQLite / PostgreSQL + pgvector) · Fernet AES/HMAC Vault · Chrome/Edge MV3 Extension · Agent-Ready REST API
+> **Stack:** FastAPI (Python 3.13) · Next.js 16 / React 19 Installable PWA · SQLAlchemy (SQLite Dev / PostgreSQL Prod) · Fernet AES/HMAC Vault · JWT Bearer Auth · Chrome/Edge MV3 Extension · Agent-Ready REST API  
+> **License:** Proprietary — All Rights Reserved ([LICENSE](../LICENSE))
 
 ---
 
@@ -10,33 +12,33 @@
 ```mermaid
 flowchart TB
     subgraph Client["Client Layer (Zero Persistent PII)"]
-        PWA["Next.js 15 Dashboard & PWA (sessionStorage 30m TTL Cache)"]
+        PWA["Next.js 16 Dashboard & PWA (sessionStorage Auth + 30m TTL UI Cache)"]
         EXT["Chrome / Edge MV3 Auto-Tracker Extension"]
         AGENT["External AI Agents (Claude / GPT / LangChain / Antigravity)"]
     end
 
     subgraph API["FastAPI Server & Security Boundary (/api/v1)"]
-        AUTH["Optional X-API-Key Guard + Rate-Safe Proxy"]
+        AUTH["Bearer JWT Auth + BOLA Ownership Guard + DPDP Consent + SSRF Host Lock + Strict CORS"]
         ROUTES["Versioned REST Routers + /llms.txt + /agent/manifest + /agent/run"]
-        SCHED["6-Hour Background Auto-Sync Lifespan Loop"]
+        SCHED["FastAPI 6-Hour Async Lifespan Sync (Celery/Redis Worker Queue: Planned)"]
     end
 
     subgraph Agents["CentralOrchestrator & Specialized Agents"]
-        A1["ResumeParserAgent (PDF/DOCX -> Structured JSON)"]
+        A1["ResumeParserAgent (PDF/DOCX <=5MB -> Structured JSON)"]
         A2["ResumeTailorAgent (Jake's Resume + XYZ/KPI + DOCX/PDF Export)"]
         A3["JobDiscoveryAgent (Workday, GH, Lever, Ashby, Unstop, Instahyre, Internshala, FF Radar)"]
         A4["StartupDiscoveryAgent (YC OSS, FF Radar, Inc42 Day-0 RSS)"]
-        A5["VerificationAgent (link_health, Fraud, Payment-Scam & Expiry Audit)"]
-        A6["JobMatchingAgent (30/25/20/15/10 Explainable Scoring)"]
-        A7["ReferralMatchingAgent (Consent CSV/ZIP + Job-URL Lookup)"]
+        A5["VerificationAgent (SSRF-Protected HTTP, link_health, Fraud, Payment-Scam & Expiry Audit)"]
+        A6["JobMatchingAgent (30/25/20/15/10 Explainable Python Cosine Scoring)"]
+        A7["ReferralMatchingAgent (Safe ZIP/CSV Upload <=5MB + Job-URL Lookup)"]
         A8["OutreachGenerationAgent (Approval-Gated + Inline Draft Editor)"]
         A9["ApplicationTrackingAgent + Read-Only IMAP/Text Email Sync + Interview Prep"]
     end
 
     subgraph Privacy["Zero-Training AI & Encrypted Data Vault"]
         LLM["Sarvam AI / OpenAI / Local CPU or NVIDIA CUDA (X-No-Training: true, store=false)"]
-        SEC["security.py (Fernet AES-128-CBC + HMAC-SHA256 Field Encryption)"]
-        DB["Encrypted SQLite (Dev) / Cloud PostgreSQL (Prod)"]
+        SEC["security.py (PBKDF2-SHA256 + HS256 JWT + Fernet AES-128-CBC + HMAC-SHA256 + SSRF Guard)"]
+        DB["Encrypted SQLite (Dev) / Cloud PostgreSQL (Prod; SQL pgvector ANN Index: Planned)"]
     end
 
     PWA --> API
@@ -51,7 +53,24 @@ flowchart TB
 
 ---
 
-## 2. How the Privacy & Storage Model Works
+## 2. Implementation Status: Built vs. Planned
+
+| Capability | Status | Details |
+| :--- | :--- | :--- |
+| **JWT Login, Ownership (BOLA) & DPDP Erasure** | **Built & Tested** | `POST /auth/register`, `/login`, `DELETE /privacy/purge` (owner-only), mandatory DPDP consent checkbox. |
+| **SSRF Guard, 5 MB / Safe ZIP & CORS Lockdown** | **Built & Tested** | Blocks private/loopback/metadata IPs, disables unsafe redirects, restricts `verify-payload` (`15/min`), rejects `"*"` CORS. |
+| **In-Process 384-d Matching & 6h Async Sync** | **Built & Tested** | Runs in-process Python cosine similarity and FastAPI lifespan async scheduler. |
+| **PostgreSQL `pgvector` ANN Index & Celery Workers** | **Planned** | Documented for future multi-tenant horizontal scale; NOT active in current codebase. |
+| **Placement Cell Admin & Employer Job Portals** | **Planned** | Next-phase pilot workflow for colleges and partner startups. |
+
+## 3. Who Pays
+- **Colleges:** Annual subscription for the placement cell dashboard (**Planned**).
+- **Startups & Companies:** Fee to post verified roles or access matched student shortlists (**Planned**).
+- **Students:** Always free.
+
+---
+
+## 4. How the Privacy & Storage Model Works
 
 | Layer | Storage Mechanism | Data Policy |
 |---|---|---|
@@ -62,7 +81,7 @@ flowchart TB
 
 ---
 
-## 3. Complete Feature Overview (By Module)
+## 5. Complete Feature Overview (By Module)
 
 1. **Resume Intelligence & Standard ATS Tailor (`ResumeParserAgent`, `ResumeTailorAgent`):**
    - Extracts structured skills, projects, education, and GPAs from PDF/DOCX without inventing missing fields.
@@ -85,5 +104,5 @@ flowchart TB
    - **Chrome/Edge MV3 Auto-Tracker Extension** + **Read-Only IMAP/Text Email Status Sync** advancing stages with 5-day follow-up reminders.
 
 5. **Plug-and-Play External AI Agent API & Installable PWA:**
-   - Exposes `/llms.txt`, `/openapi.json`, `/api/v1/agent/manifest`, `POST /api/v1/agent/run`, and `SKILL.md` (with optional `X-API-Key` auth).
+   - Exposes `/llms.txt`, `/openapi.json`, `/api/v1/agent/manifest`, `POST /api/v1/agent/run`, and `SKILL.md` (with mandatory JWT Bearer auth + optional `X-API-Key`).
    - Serves as an installable standalone **PWA** (`manifest.webmanifest`, `sw.js`) with **Render (`render.yaml`) + Vercel** deployment support.

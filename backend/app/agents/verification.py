@@ -11,6 +11,7 @@ import requests
 from app.agents.base import BaseAgent
 from app.core.config import settings
 from app.core.logging import structured_log
+from app.core.security import validate_safe_external_url
 from app.schemas.contracts import AgentResult
 
 
@@ -140,33 +141,55 @@ class VerificationAgent(BaseAgent):
                 is_expired = True
                 notes.append(f"Closed/expired marker found ('{m.group(0)}').")
 
-        # 6. Optional live HTTP confirmation (never bypassing CAPTCHA/auth or scraping LinkedIn)
+        # 6. Optional live HTTP confirmation (SSRF-protected, never bypassing CAPTCHA/auth or scraping LinkedIn)
         http_status: Optional[int] = None
         if check_live_url and app_url.startswith(("http://", "https://")):
             if app_host == "linkedin.com" or app_host.endswith(".linkedin.com"):
                 notes.append("LinkedIn blocks automated HTTP checks (login/anti-bot wall); verify directly in your browser.")
             else:
-                try:
-                    resp = requests.get(
-                        app_url,
-                        headers={"User-Agent": settings.user_agent},
-                        timeout=settings.discovery_request_timeout,
-                        allow_redirects=True,
-                    )
-                    http_status = resp.status_code
-                    if http_status in (404, 410):
-                        is_expired = True
-                        notes.append(f"Official URL returned HTTP {http_status} (listing removed or expired).")
-                    elif http_status == 200:
-                        checks_passed.append("Live URL returned HTTP 200")
-                        lower_body = resp.text[:12000].lower()
-                        if any(pat.search(lower_body) for pat in EXPIRED_PATTERNS):
+                company_domain = re.sub(r"[^a-z0-9.-]", "", (job_payload.get("company_domain") or "").lower())
+                safe_ok, safe_reason = validate_safe_external_url(
+                    app_url,
+                    require_known_job_host=bool(job_payload.get("_strict_host_allowlist", False)),
+                    allow_http=False,
+                    extra_allowed_hosts=[company_domain] if company_domain else None,
+                )
+                if not safe_ok:
+                    fraud_flags.append(f"Unsafe or blocked URL target: {safe_reason}")
+                else:
+                    try:
+                        resp = requests.get(
+                            app_url,
+                            headers={"User-Agent": settings.user_agent},
+                            timeout=settings.discovery_request_timeout,
+                            allow_redirects=False,
+                        )
+                        http_status = resp.status_code
+                        if http_status in (301, 302, 303, 307, 308):
+                            redir = resp.headers.get("Location") or ""
+                            r_ok, _ = validate_safe_external_url(
+                                redir,
+                                require_known_job_host=bool(job_payload.get("_strict_host_allowlist", False)),
+                                allow_http=False,
+                                extra_allowed_hosts=[company_domain] if company_domain else None,
+                            )
+                            if not r_ok:
+                                fraud_flags.append("Redirect to unsafe or internal target blocked by SSRF guard.")
+                            else:
+                                notes.append(f"Live URL redirected safely (HTTP {http_status}).")
+                        elif http_status in (404, 410):
                             is_expired = True
-                            notes.append("Live page indicates applications are closed.")
-                    else:
-                        notes.append(f"Live URL returned HTTP {http_status}; manual confirmation recommended.")
-                except Exception as exc:
-                    notes.append(f"Live URL check unreachable: {exc}")
+                            notes.append(f"Official URL returned HTTP {http_status} (listing removed or expired).")
+                        elif http_status == 200:
+                            checks_passed.append("Live URL returned HTTP 200")
+                            lower_body = resp.text[:12000].lower()
+                            if any(pat.search(lower_body) for pat in EXPIRED_PATTERNS):
+                                is_expired = True
+                                notes.append("Live page indicates applications are closed.")
+                        else:
+                            notes.append(f"Live URL returned HTTP {http_status}; manual confirmation recommended.")
+                    except Exception as exc:
+                        notes.append(f"Live URL check unreachable: {exc}")
 
         # 7. Final classification
         is_official_domain = False

@@ -217,8 +217,54 @@ export interface AgentRunRecord {
   created_at: string;
 }
 
+const AUTH_TOKEN_KEY = "campushire_session_token";
+
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) window.sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    else window.sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export interface AuthStudent {
+  id: string;
+  full_name: string;
+  email: string | null;
+  college: string | null;
+  degree: string | null;
+  branch: string | null;
+  graduation_year: number | null;
+  role: string;
+  dpdp_consent_given: boolean;
+  dpdp_consent_at: string | null;
+  opt_in_community_share: boolean;
+}
+
+export interface AuthSessionResponse {
+  access_token: string;
+  token_type: string;
+  student: AuthStudent;
+}
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { cache: "no-store", ...init });
+  const token = getAuthToken();
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const res = await fetch(url, { cache: "no-store", ...init, headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
     throw new Error(err.detail || `Request failed (${res.status})`);
@@ -226,9 +272,38 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+export const registerAccount = (payload: {
+  full_name: string;
+  email: string;
+  password: string;
+  college: string;
+  branch: string;
+  graduation_year: number;
+  dpdp_consent_given: boolean;
+}) =>
+  reqJson<AuthSessionResponse>(`${API_BASE}/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const loginAccount = (payload: { email: string; password: string }) =>
+  reqJson<AuthSessionResponse>(`${API_BASE}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const startDemoSession = (dpdpConsent = true) =>
+  reqJson<AuthSessionResponse>(`${API_BASE}/auth/demo-session?dpdp_consent_given=${dpdpConsent ? "true" : "false"}`, {
+    method: "POST",
+  });
+
+export const fetchCurrentStudent = () => reqJson<AuthStudent>(`${API_BASE}/auth/me`);
+
 export const fetchHealth = () => reqJson<{ status: string; embedding_provider?: string; counts?: Record<string, number> }>(`${API_BASE}/health`);
 export const listResumes = () => reqJson<ResumeRecord[]>(`${API_BASE}/resumes`);
-export const seedAaravDemo = () => reqJson<ResumeRecord>(`${API_BASE}/resumes/seed-demo`, { method: "POST" });
+export const seedDemoResume = () => reqJson<ResumeRecord>(`${API_BASE}/resumes/seed-demo`, { method: "POST" });
 export const uploadResumeFile = (formData: FormData) => reqJson<ResumeRecord>(`${API_BASE}/resumes/upload`, { method: "POST", body: formData });
 
 export interface TailorResumeResponse {
@@ -280,9 +355,12 @@ export const tailorResumeForJob = (payload: {
   });
 
 export async function downloadTailoredResumeFile(format: "docx" | "pdf", tailored_resume: TailorResumeResponse["tailored_resume"]) {
+  const token = getAuthToken();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${API_BASE}/resumes/tailor/export`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({ format, tailored_resume }),
   });
   if (!res.ok) throw new Error(`Export failed (${res.status})`);
@@ -354,9 +432,6 @@ export const listReferrals = (params?: {
 
 export const fetchReferralSummary = (studentId?: string) =>
   reqJson<ReferralNetworkSummary>(`${API_BASE}/referrals/summary${studentId ? `?student_id=${encodeURIComponent(studentId)}` : ""}`);
-
-export const removedLocalImport = () =>
-  reqJson<LinkedInImportSummary>(`${API_BASE}/linkedin/import-local`, { method: "POST" });
 
 export const importUploadedLinkedInZip = (fd: FormData) =>
   reqJson<LinkedInImportSummary>(`${API_BASE}/linkedin/import-zip`, { method: "POST", body: fd });
@@ -611,10 +686,19 @@ export const encryptServerVault = () =>
   reqJson<{ status: string; algorithm: string; records_processed: Record<string, number> }>(`${API_BASE}/privacy/encrypt-vault`, {
     method: "POST",
   });
-export const exportPrivacyVault = (studentId?: string) => {
-  const qs = studentId ? `?student_id=${encodeURIComponent(studentId)}` : "";
-  return reqJson<Record<string, unknown>>(`${API_BASE}/privacy/export-vault${qs}`);
-};
+export const exportPrivacyVault = () =>
+  reqJson<Record<string, unknown>>(`${API_BASE}/privacy/export-vault`);
+export const purgeMyAccountData = () =>
+  reqJson<{ status: string; student_id: string; deleted: Record<string, number> }>(`${API_BASE}/privacy/purge`, {
+    method: "DELETE",
+  });
+
+export const verifyJobPayload = (payload: Record<string, unknown>) =>
+  reqJson<Record<string, unknown>>(`${API_BASE}/jobs/verify-payload`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 export const generateInterviewPrep = (payload: { resume_id?: string; job_id?: string; company_name?: string; job_title?: string }) =>
   reqJson<InterviewPrepResponse>(`${API_BASE}/interview/prep`, {
     method: "POST",

@@ -33,6 +33,10 @@ class Student(Base):
     preferred_locations: Mapped[List[str]] = mapped_column(JSON, default=list)
     preferred_roles: Mapped[List[str]] = mapped_column(JSON, default=list)
     opt_in_community_share: Mapped[bool] = mapped_column(Boolean, default=False)
+    password_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    role: Mapped[str] = mapped_column(String(40), default="student")
+    dpdp_consent_given: Mapped[bool] = mapped_column(Boolean, default=False)
+    dpdp_consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     resumes: Mapped[List["Resume"]] = relationship(back_populates="student", cascade="all, delete-orphan")

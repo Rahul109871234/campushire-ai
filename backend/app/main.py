@@ -59,10 +59,9 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
-    allow_origin_regex=r"^(chrome-extension|moz-extension|edge)://.*$",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
 
 app.include_router(router, prefix=settings.api_prefix)
@@ -80,7 +79,7 @@ def llms_txt() -> str:
 - Swagger UI: /docs
 - Agent Tool Manifest: /api/v1/agent/manifest
 - Health Check: GET /api/v1/health
-- Auth: Optional X-API-Key header (only required when CAMPUSHIRE_API_KEY is configured)
+- Auth: Bearer JWT access token (`POST /api/v1/auth/register` with DPDP consent or `POST /api/v1/auth/login`) + optional `X-API-Key` header for scoped automation
 
 ## One-Call Agent Pipeline
 - POST /api/v1/agent/run

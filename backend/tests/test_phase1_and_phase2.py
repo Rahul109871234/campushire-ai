@@ -14,8 +14,28 @@ from app.agents.verification import VerificationAgent
 from app.core.database import Base, get_db
 from app.core.llm import cosine_similarity, get_embedding_provider
 from app.main import app
-from app.services.demo_profiles import build_aarav_sharma_docx_bytes, build_aarav_sharma_pdf_bytes
+from app.core.security import validate_safe_external_url
+from app.services.demo_profiles import build_demo_student_docx_bytes, build_demo_student_pdf_bytes
 from app.services.resume_extractors import extract_text_from_bytes
+
+
+def _register_and_auth(c: TestClient, email: str = "aarav.test@example.edu", name: str = "Aarav Test") -> str:
+    reg = c.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": name,
+            "email": email,
+            "password": "TestPassword#2026",
+            "college": "PDPM IIITDM Jabalpur",
+            "branch": "CSE",
+            "graduation_year": 2027,
+            "dpdp_consent_given": True,
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    token = reg.json()["access_token"]
+    c.headers["Authorization"] = f"Bearer {token}"
+    return reg.json()["student"]["id"]
 
 
 @pytest.fixture()
@@ -35,18 +55,19 @@ def client():
 
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as c:
+        _register_and_auth(c)
         yield c
     app.dependency_overrides.clear()
     test_engine.dispose()
     Path(db_path).unlink(missing_ok=True)
 
 
-def test_pdf_and_docx_extraction_aarav_sharma():
-    pdf_bytes = build_aarav_sharma_pdf_bytes()
-    docx_bytes = build_aarav_sharma_docx_bytes()
+def test_pdf_and_docx_extraction_demo_student():
+    pdf_bytes = build_demo_student_pdf_bytes()
+    docx_bytes = build_demo_student_docx_bytes()
 
-    pdf_text, pdf_ext = extract_text_from_bytes(pdf_bytes, "aarav.pdf")
-    docx_text, docx_ext = extract_text_from_bytes(docx_bytes, "aarav.docx")
+    pdf_text, pdf_ext = extract_text_from_bytes(pdf_bytes, "sample_demo_resume.pdf")
+    docx_text, docx_ext = extract_text_from_bytes(docx_bytes, "sample_demo_resume.docx")
 
     assert pdf_ext == "pdf"
     assert docx_ext == "docx"
@@ -141,7 +162,7 @@ def test_api_phase1_and_phase2_end_to_end(client: TestClient):
     assert h.status_code == 200
     assert h.json()["implemented_phases"] == [1, 2, 3, 4, 5, 6]
 
-    # Seed Aarav Sharma PDF profile
+    # Seed synthetic demo PDF profile (Aarav Sharma)
     res = client.post("/api/v1/resumes/seed-demo")
     assert res.status_code == 201
     payload = res.json()
@@ -150,9 +171,9 @@ def test_api_phase1_and_phase2_end_to_end(client: TestClient):
     assert profile["full_name"] == "Aarav Sharma"
     assert "IIITDM Jabalpur" in (profile["institution"] or "")
     assert profile["graduation_year"] == 2027
-    # Zero fabrication checks
+    # Zero fabrication checks (CGPA is absent from fixture)
     assert profile["cgpa"] is None
-    assert profile["email"] is None
+    assert profile["email"] == "aarav.demo@example.edu"
     # Skills checks
     for lang in ("Python", "Java", "C++"):
         assert lang in profile["programming_languages"]
@@ -162,10 +183,10 @@ def test_api_phase1_and_phase2_end_to_end(client: TestClient):
         assert loc in profile["preferred_locations"]
 
     # Upload a custom DOCX resume
-    docx_bytes = build_aarav_sharma_docx_bytes()
+    docx_bytes = build_demo_student_docx_bytes()
     up = client.post(
         "/api/v1/resumes/upload",
-        files={"file": ("sharma.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        files={"file": ("aarav_demo.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
     )
     assert up.status_code == 201
     assert len(client.get("/api/v1/resumes").json()) == 2
@@ -236,3 +257,127 @@ def test_api_phase1_and_phase2_end_to_end(client: TestClient):
     m_res = client.get("/api/v1/matches", params={"resume_id": up_data["id"]})
     assert m_res.status_code == 200
     assert len(m_res.json()) >= 8
+
+
+def test_security_auth_bola_dpdp_ssrf_upload_and_removed_routes():
+    import io
+    import zipfile
+
+    fd, db_path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    test_engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False}, future=True)
+    TestingSessionLocal = sessionmaker(bind=test_engine, autocommit=False, autoflush=False)
+    Base.metadata.create_all(bind=test_engine)
+
+    def override_get_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as c:
+            # 1. Unauthenticated requests rejected (401)
+            assert c.get("/api/v1/resumes").status_code == 401
+            assert c.delete("/api/v1/privacy/purge").status_code == 401
+
+            # 2. Local machine import route must not exist
+            assert c.post("/api/v1/linkedin/import-local").status_code in (404, 405)
+
+            # 3. Registration without DPDP consent rejected (400)
+            bad_reg = c.post(
+                "/api/v1/auth/register",
+                json={
+                    "full_name": "No Consent",
+                    "email": "noconsent@example.edu",
+                    "password": "Password#123",
+                    "dpdp_consent_given": False,
+                },
+            )
+            assert bad_reg.status_code == 400
+
+            # 4. Student A & Student B isolation (OWASP API1 BOLA guard)
+            reg_a = c.post(
+                "/api/v1/auth/register",
+                json={
+                    "full_name": "Student A",
+                    "email": "student.a@example.edu",
+                    "password": "Password#123",
+                    "dpdp_consent_given": True,
+                },
+            )
+            assert reg_a.status_code == 201
+            tok_a = reg_a.json()["access_token"]
+
+            reg_b = c.post(
+                "/api/v1/auth/register",
+                json={
+                    "full_name": "Student B",
+                    "email": "student.b@example.edu",
+                    "password": "Password#123",
+                    "dpdp_consent_given": True,
+                },
+            )
+            assert reg_b.status_code == 201
+            tok_b = reg_b.json()["access_token"]
+
+            seed_a = c.post("/api/v1/resumes/seed-demo", headers={"Authorization": f"Bearer {tok_a}"})
+            assert seed_a.status_code == 201
+            rid_a = seed_a.json()["id"]
+
+            bola_res = c.get(f"/api/v1/resumes/{rid_a}", headers={"Authorization": f"Bearer {tok_b}"})
+            assert bola_res.status_code == 403
+
+            # 5. SSRF & known-job-host enforcement
+            ok_local, _ = validate_safe_external_url("http://127.0.0.1:8000/api/v1/health")
+            assert ok_local is False
+            ok_meta, _ = validate_safe_external_url("https://169.254.169.254/latest/meta-data")
+            assert ok_meta is False
+            ok_unknown, _ = validate_safe_external_url("https://untrusted-arbitrary-host.org/apply", require_known_job_host=True)
+            assert ok_unknown is False
+
+            ssrf_resp = c.post(
+                "/api/v1/jobs/verify-payload",
+                headers={"Authorization": f"Bearer {tok_a}"},
+                json={
+                    "title": "Internal Probe",
+                    "company_name": "TestCo",
+                    "application_url": "http://127.0.0.1:8000/api/v1/health",
+                    "source_url": "http://127.0.0.1:8000/api/v1/health",
+                    "check_live_url": True,
+                },
+            )
+            assert ssrf_resp.status_code == 200
+            assert ssrf_resp.json()["is_suspicious"] is True
+            assert any("blocked" in f.lower() or "unsafe" in f.lower() for f in ssrf_resp.json()["fraud_flags"])
+
+            # 6. Upload cap (>5 MB -> 413) and unsafe ZIP path traversal (-> 400)
+            oversized = b"A" * (5 * 1024 * 1024 + 128)
+            big_up = c.post(
+                "/api/v1/resumes/upload",
+                headers={"Authorization": f"Bearer {tok_a}"},
+                files={"file": ("huge.txt", oversized, "text/plain")},
+            )
+            assert big_up.status_code == 413
+
+            bad_zip = io.BytesIO()
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("../../evil.csv", "a,b\n1,2\n")
+            zip_up = c.post(
+                "/api/v1/linkedin/import-zip",
+                headers={"Authorization": f"Bearer {tok_a}"},
+                files={"file": ("bad.zip", bad_zip.getvalue(), "application/zip")},
+            )
+            assert zip_up.status_code == 400
+
+            # 7. Owner-only DPDP purge deletes Student A while keeping Student B intact
+            purge_a = c.delete("/api/v1/privacy/purge", headers={"Authorization": f"Bearer {tok_a}"})
+            assert purge_a.status_code == 200
+            assert c.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_a}"}).status_code == 401
+            assert c.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_b}"}).status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+        test_engine.dispose()
+        Path(db_path).unlink(missing_ok=True)

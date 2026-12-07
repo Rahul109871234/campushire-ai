@@ -17,6 +17,8 @@ import {
   FileText,
   GraduationCap,
   LayoutDashboard,
+  Lock,
+  LogOut,
   MapPin,
   Moon,
   Play,
@@ -28,15 +30,16 @@ import {
   Sparkles,
   Sun,
   ThumbsUp,
+  Trash2,
   Upload,
   Users,
   X,
 } from "lucide-react";
 import {
   AgentRunRecord,
-  API_BASE,
   ApplicationRecord,
   approveOutreachDraft,
+  AuthStudent,
   clearEphemeralClientCache,
   CommunityPostRecord,
   computeMatches,
@@ -48,6 +51,7 @@ import {
   encryptServerVault,
   exportPrivacyVault,
   fetchCommunityAnalytics,
+  fetchCurrentStudent,
   fetchEmailSyncStatus,
   fetchHealth,
   fetchPrivacyStatus,
@@ -55,8 +59,8 @@ import {
   findReferralsByLink,
   generateInterviewPrep,
   generateOutreachDraft,
+  getAuthToken,
   getSessionCache,
-  removedLocalImport,
   importReferralsCsv,
   importUploadedLinkedInZip,
   InterviewPrepResponse,
@@ -71,17 +75,22 @@ import {
   listReferrals,
   listResumes,
   listStartups,
+  loginAccount,
   OutreachDraftRecord,
   PrivacySecurityStatus,
+  purgeMyAccountData,
   ReferralLinkSearchResponse,
   ReferralMatchRecord,
   ReferralNetworkSummary,
+  registerAccount,
   rejectOutreachDraft,
   ResumeRecord,
   runFullWorkflow,
-  seedAaravDemo,
   seedDemoReferrals,
+  seedDemoResume,
+  setAuthToken,
   setSessionCache,
+  startDemoSession,
   StartupRecord,
   syncApplicationsEmail,
   tailorResumeForJob,
@@ -92,6 +101,7 @@ import {
   uploadResumeFile,
   upvoteCommunityPost,
   verifyJobLive,
+  verifyJobPayload,
 } from "@/lib/api";
 
 type NavKey =
@@ -159,6 +169,20 @@ function verificationBadge(status: string) {
 export default function CampusHireDashboard() {
   const [activeNav, setActiveNav] = useState<NavKey>("overview");
   const [dark, setDark] = useState(true);
+
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authStudent, setAuthStudent] = useState<AuthStudent | null>(null);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authName, setAuthName] = useState("");
+  const [authCollege, setAuthCollege] = useState("PDPM IIITDM Jabalpur");
+  const [authBranch, setAuthBranch] = useState("CSE");
+  const [authGradYear, setAuthGradYear] = useState("2027");
+  const [dpdpConsent, setDpdpConsent] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [uploadConsent, setUploadConsent] = useState(true);
 
   const [health, setHealth] = useState<{ status: string; embedding_provider?: string } | null>(null);
   const [resumes, setResumes] = useState<ResumeRecord[]>([]);
@@ -296,7 +320,91 @@ export default function CampusHireDashboard() {
     }
   }, []);
 
+  useEffect(() => {
+    const token = getAuthToken();
+    if (!token) {
+      setAuthChecked(true);
+      return;
+    }
+    fetchCurrentStudent()
+      .then((student) => {
+        setAuthStudent(student);
+        setUploadConsent(student.dpdp_consent_given);
+      })
+      .catch(() => {
+        setAuthToken(null);
+        setAuthStudent(null);
+      })
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  function handleSignOut() {
+    setAuthToken(null);
+    clearEphemeralClientCache();
+    setAuthStudent(null);
+    setResumes([]);
+    setMatches([]);
+    setReferrals([]);
+    setReferralSummary(null);
+    setDrafts([]);
+    setApplications([]);
+    setPrivacyStatus(null);
+    setSelectedResumeId("");
+    setBanner(null);
+  }
+
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    if (authMode === "register" && !dpdpConsent) {
+      setAuthError("Please review and accept the DPDP Act 2023 processing notice before creating an account.");
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const session =
+        authMode === "register"
+          ? await registerAccount({
+              full_name: authName.trim(),
+              email: authEmail.trim(),
+              password: authPassword,
+              college: authCollege.trim() || "PDPM IIITDM Jabalpur",
+              branch: authBranch.trim() || "CSE",
+              graduation_year: Number(authGradYear) || 2027,
+              dpdp_consent_given: dpdpConsent,
+            })
+          : await loginAccount({ email: authEmail.trim(), password: authPassword });
+      setAuthToken(session.access_token);
+      setAuthStudent(session.student);
+      setUploadConsent(session.student.dpdp_consent_given);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleDemoLogin() {
+    setAuthError(null);
+    if (!dpdpConsent) {
+      setAuthError("Please check the DPDP Act 2023 notice & consent box before starting the synthetic demo session.");
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const session = await startDemoSession(dpdpConsent);
+      setAuthToken(session.access_token);
+      setAuthStudent(session.student);
+      setUploadConsent(session.student.dpdp_consent_given);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Could not start demo session");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
   async function refreshAll(overrideResumeId?: string) {
+    if (!getAuthToken()) return;
     try {
       const rList = await listResumes();
       setResumes(rList);
@@ -356,9 +464,11 @@ export default function CampusHireDashboard() {
   }
 
   useEffect(() => {
-    refreshAll();
+    if (authStudent) {
+      refreshAll();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cityFilter, statusFilter, hideSuspicious, selectedResumeId, refCategoryFilter, refCompanyFilter, refOnlyOpenJobs]);
+  }, [authStudent, cityFilter, statusFilter, hideSuspicious, selectedResumeId, refCategoryFilter, refCompanyFilter, refOnlyOpenJobs]);
 
   const activeResume = resumes.find((r) => r.id === selectedResumeId) || resumes[0] || null;
   const matchByJobId = new Map(matches.map((m) => [m.job_id, m]));
@@ -408,7 +518,7 @@ export default function CampusHireDashboard() {
     await runAction("Running 12-Step Autonomous Discovery, Verification, Matching & Draft Pipeline...", async () => {
       let resumeId = activeResume?.id;
       if (!resumeId) {
-        const seeded = await seedAaravDemo();
+        const seeded = await seedDemoResume();
         resumeId = seeded.id;
       }
       const res = await runFullWorkflow(resumeId);
@@ -426,9 +536,14 @@ export default function CampusHireDashboard() {
       setBanner({ type: "err", text: "Choose a PDF, DOCX, or TXT file first." });
       return;
     }
+    if (!uploadConsent) {
+      setBanner({ type: "err", text: "Accept the DPDP data processing consent checkbox before uploading your resume." });
+      return;
+    }
     await runAction("Uploading & parsing resume on backend...", async () => {
       const fd = new FormData();
       fd.append("file", uploadFile);
+      fd.append("dpdp_consent", uploadConsent ? "true" : "false");
       if (uploadName.trim()) fd.append("student_name", uploadName.trim());
       if (uploadCollege.trim()) fd.append("college", uploadCollege.trim());
       if (uploadGradYear.trim()) fd.append("graduation_year", uploadGradYear.trim());
@@ -474,18 +589,6 @@ export default function CampusHireDashboard() {
     });
   }
 
-  async function removedLocalImport() {
-    await runAction("Loading Aarav Sharma LinkedIn Export (1,437+ connections, skills & jobs)...", async () => {
-      const res = await removedLocalImport();
-      setSelectedResumeId(res.resume_id);
-      setBanner({
-        type: "ok",
-        text: `Loaded ${res.full_name} (Class of ${res.graduation_year ?? "2028"}): ${res.connections_imported} connections, ${res.followed_companies_count} followed companies, ${res.applications_imported} tracked applications.`,
-      });
-      await refreshAll(res.resume_id);
-    });
-  }
-
   async function handleFindReferralsByLink(overrideUrl?: string, overrideCompany?: string, overrideRole?: string) {
     const urlVal = (overrideUrl ?? refLinkUrl).trim();
     const compVal = (overrideCompany ?? refLinkCompany).trim();
@@ -512,6 +615,152 @@ export default function CampusHireDashboard() {
 
   const verifiedCount = jobs.filter((j) => j.verification_status === "Verified").length;
   const dueRemindersCount = applications.filter((a) => a.follow_up_due).length;
+
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-xs text-slate-400">
+        Verifying your CampusHire AI session...
+      </div>
+    );
+  }
+
+  if (!authStudent) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4 dark:bg-slate-950">
+        <div className="w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white shadow">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div>
+                <h1 className="text-lg font-bold tracking-tight">CampusHire AI</h1>
+                <p className="text-[11px] text-slate-500">Isolated Student Vault · Zero AI Model Training</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              aria-label="Toggle theme"
+              className="rounded-lg border border-slate-300 p-1.5 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+            >
+              {dark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-slate-700" />}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-100 p-1 text-xs font-semibold dark:bg-slate-950">
+            <button
+              type="button"
+              onClick={() => { setAuthMode("login"); setAuthError(null); }}
+              className={`rounded-md py-1.5 transition ${authMode === "login" ? "bg-indigo-600 text-white" : "text-slate-600 dark:text-slate-400"}`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => { setAuthMode("register"); setAuthError(null); }}
+              className={`rounded-md py-1.5 transition ${authMode === "register" ? "bg-indigo-600 text-white" : "text-slate-600 dark:text-slate-400"}`}
+            >
+              Create Account
+            </button>
+          </div>
+
+          {authError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handleAuthSubmit} className="space-y-3 text-xs">
+            {authMode === "register" && (
+              <>
+                <input
+                  required
+                  value={authName}
+                  onChange={(e) => setAuthName(e.target.value)}
+                  placeholder="Full Name"
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+                />
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    value={authCollege}
+                    onChange={(e) => setAuthCollege(e.target.value)}
+                    placeholder="Institution"
+                    className="col-span-2 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={authGradYear}
+                    onChange={(e) => setAuthGradYear(e.target.value)}
+                    placeholder="Grad Year"
+                    className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <input
+                  value={authBranch}
+                  onChange={(e) => setAuthBranch(e.target.value)}
+                  placeholder="Branch (e.g., CSE)"
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+                />
+              </>
+            )}
+
+            <input
+              required
+              type="email"
+              value={authEmail}
+              onChange={(e) => setAuthEmail(e.target.value)}
+              placeholder="Student Email (e.g. aarav@example.edu)"
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+            />
+            <input
+              required
+              minLength={6}
+              type="password"
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+              placeholder="Password (min 6 characters)"
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+            />
+
+            <label className="flex items-start gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={dpdpConsent}
+                onChange={(e) => setDpdpConsent(e.target.checked)}
+                className="mt-0.5 rounded"
+              />
+              <span>
+                <strong>DPDP Act 2023 Processing Consent:</strong> I consent to CampusHire AI processing my resume, uploaded LinkedIn CSV/ZIP, and application records solely for personalized role matching and outreach drafting. Data is encrypted at rest, never used for AI model training, and permanently erasable anytime via <em>Delete My Data & Account</em>.
+              </span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={authBusy}
+              className="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow hover:bg-indigo-500 disabled:opacity-50"
+            >
+              {authBusy ? "Authenticating..." : authMode === "register" ? "Create Account & Sign In" : "Sign In"}
+            </button>
+          </form>
+
+          <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={handleDemoLogin}
+              disabled={authBusy}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-semibold hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:hover:bg-slate-800"
+            >
+              <GraduationCap className="h-4 w-4 text-indigo-500" />
+              Try Synthetic Demo Session (Aarav Sharma)
+            </button>
+            <p className="mt-2 text-center text-[10px] text-slate-400">
+              Demo uses synthetic student fixtures only — zero real student PII.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen">
@@ -593,27 +842,30 @@ export default function CampusHireDashboard() {
                 ))}
               </select>
             )}
-            <button
-              onClick={removedLocalImport}
-              disabled={Boolean(busy)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-600 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-400"
-            >
-              <Users className="h-3.5 w-3.5" />
-              Import Aarav Sharma LinkedIn
-            </button>
+            <span className="hidden items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 sm:inline-flex">
+              {authStudent.full_name}
+            </span>
             <button
               onClick={() =>
-                runAction("Loading Aarav Sharma profile...", async () => {
-                  const rec = await seedAaravDemo();
+                runAction("Loading synthetic demo profile (Aarav Sharma)...", async () => {
+                  const rec = await seedDemoResume();
                   setSelectedResumeId(rec.id);
-                  setBanner({ type: "ok", text: `Loaded ${rec.structured_profile.full_name} (Class of 2027)` });
+                  setBanner({ type: "ok", text: `Loaded ${rec.structured_profile.full_name} (Synthetic Demo · Class of 2027)` });
                 })
               }
               disabled={Boolean(busy)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
             >
               <GraduationCap className="h-3.5 w-3.5 text-indigo-500" />
-              Seed Aarav Sharma
+              Seed Demo Profile
+            </button>
+            <button
+              onClick={handleSignOut}
+              title="Sign out & clear ephemeral session cache"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
             </button>
             <button
               onClick={handleFullWorkflow}
@@ -789,7 +1041,7 @@ export default function CampusHireDashboard() {
                   </div>
                 ) : (
                   <p className="py-6 text-center text-xs text-slate-500">
-                    Click <strong>Run 12-Step Pipeline</strong> above to seed Aarav Sharma, discover verified roles, and compute scores.
+                    Click <strong>Run 12-Step Pipeline</strong> above to load the synthetic demo profile, discover verified roles, and compute scores.
                   </p>
                 )}
               </div>
@@ -833,6 +1085,15 @@ export default function CampusHireDashboard() {
                 <input value={uploadGradYear} onChange={(e) => setUploadGradYear(e.target.value)} placeholder="Grad Year" className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950" />
               </div>
               <input value={uploadLocations} onChange={(e) => setUploadLocations(e.target.value)} placeholder="Preferred Cities" className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950" />
+              <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={uploadConsent}
+                  onChange={(e) => setUploadConsent(e.target.checked)}
+                  className="mt-0.5 rounded"
+                />
+                <span>DPDP Consent: Encrypt resume at rest, inference-only (max 5 MB, erasable anytime).</span>
+              </label>
               <button type="submit" disabled={Boolean(busy)} className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50">
                 Parse & Generate Semantic Embedding
               </button>
@@ -878,7 +1139,7 @@ export default function CampusHireDashboard() {
                 </div>
               ) : (
                 <div className="rounded-xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-500 dark:border-slate-700">
-                  Load Aarav Sharma or upload a PDF/DOCX resume.
+                  Seed the synthetic demo profile or upload a PDF/DOCX resume (max 5 MB).
                 </div>
               )}
 
@@ -1658,15 +1919,8 @@ export default function CampusHireDashboard() {
             <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <h2 className="text-sm font-semibold">Import LinkedIn Data Export</h2>
               <p className="text-xs text-slate-500">
-                Upload <code>Connections.csv</code> or your full LinkedIn <code>.zip</code> archive. Zero private scraping—connections are categorized across 8 tiers and matched to active startups/jobs.
+                Upload <code>Connections.csv</code> or your LinkedIn Data Export <code>.zip</code> (max 5 MB, safe ZIP inspection). Zero private scraping—connections are categorized across 8 tiers and matched to active startups/jobs.
               </p>
-              <button
-                onClick={removedLocalImport}
-                disabled={Boolean(busy)}
-                className="w-full rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-              >
-                Import Aarav Sharma LinkedIn Export
-              </button>
               <form onSubmit={handleImportCsv} className="space-y-3">
                 <input type="file" accept=".csv,.zip" onChange={(e) => setCsvFile(e.target.files?.[0] || null)} className="w-full rounded-lg border border-slate-300 bg-slate-50 p-2 text-xs dark:border-slate-700 dark:bg-slate-950" />
                 <button type="submit" className="w-full rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-500">
@@ -2103,8 +2357,8 @@ export default function CampusHireDashboard() {
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard.writeText("campushire-ai\\browser-extension");
-                  setBanner({ type: "ok", text: "Copied browser-extension folder path! Paste it in chrome://extensions -> Load unpacked." });
+                  navigator.clipboard.writeText("campushire-ai/browser-extension");
+                  setBanner({ type: "ok", text: "Copied browser-extension relative path! Open your cloned campushire-ai/browser-extension folder in chrome://extensions -> Load unpacked." });
                 }}
                 className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
               >
@@ -2572,7 +2826,7 @@ export default function CampusHireDashboard() {
                 <button
                   onClick={() =>
                     runAction("Preparing your private vault export...", async () => {
-                      const data = await exportPrivacyVault(activeResume?.student_id);
+                      const data = await exportPrivacyVault();
                       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement("a");
@@ -2586,6 +2840,25 @@ export default function CampusHireDashboard() {
                   className="rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 font-semibold text-indigo-500 hover:bg-indigo-500/20"
                 >
                   Export My Private Vault (JSON)
+                </button>
+                <button
+                  onClick={async () => {
+                    if (
+                      typeof window !== "undefined" &&
+                      !window.confirm("DPDP Erasure: Permanently delete your account, resumes, outreach drafts, referral connections, and tracked applications?")
+                    ) {
+                      return;
+                    }
+                    await runAction("Permanently erasing your account and vault data...", async () => {
+                      await purgeMyAccountData();
+                      handleSignOut();
+                    });
+                  }}
+                  disabled={Boolean(busy)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 font-semibold text-rose-500 hover:bg-rose-500/20 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete My Data & Account (DPDP)
                 </button>
               </div>
             </div>
@@ -2601,15 +2874,21 @@ export default function CampusHireDashboard() {
               <input value={testUrl} onChange={(e) => setTestUrl(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950" />
               <textarea rows={3} value={testDesc} onChange={(e) => setTestDesc(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950" />
               <button
-                onClick={async () => {
-                  const resp = await fetch(`${API_BASE}/jobs/verify-payload`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ title: testTitle, company_name: testCompany, application_url: testUrl, source_url: testUrl, description_text: testDesc, source_platform: "unknown" }),
-                  });
-                  setTestResult(await resp.json());
-                }}
-                className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500"
+                onClick={() =>
+                  runAction("Running fraud & legitimacy audit...", async () => {
+                    const data = await verifyJobPayload({
+                      title: testTitle,
+                      company_name: testCompany,
+                      application_url: testUrl,
+                      source_url: testUrl,
+                      description_text: testDesc,
+                      source_platform: "unknown",
+                    });
+                    setTestResult(data);
+                  })
+                }
+                disabled={Boolean(busy)}
+                className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
               >
                 Run Fraud & Legitimacy Audit
               </button>

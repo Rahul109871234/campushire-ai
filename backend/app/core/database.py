@@ -66,3 +66,16 @@ def init_db() -> None:
             for col_name, col_def in app_migrations:
                 if col_name not in app_cols:
                     conn.execute(text(f"ALTER TABLE applications ADD COLUMN {col_name} {col_def}"))
+
+    if "students" in inspector.get_table_names():
+        st_cols = {c["name"] for c in inspector.get_columns("students")}
+        st_migrations = [
+            ("password_hash", "VARCHAR(255)"),
+            ("role", "VARCHAR(40) DEFAULT 'student'"),
+            ("dpdp_consent_given", "BOOLEAN DEFAULT 0"),
+            ("dpdp_consent_at", "DATETIME"),
+        ]
+        with engine.begin() as conn:
+            for col_name, col_def in st_migrations:
+                if col_name not in st_cols:
+                    conn.execute(text(f"ALTER TABLE students ADD COLUMN {col_name} {col_def}"))
